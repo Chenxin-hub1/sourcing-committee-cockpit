@@ -34,6 +34,8 @@
 - 用户 2026-11-03（BU Sourcing Meeting 门槛幻灯片）：Decision Level 按 bundle Lifetime Spend 换算成欧元自动定——≥ €1,500,000 为 Level 2、€750,000 至不到 €1,500,000 为 Level 3、不到 €750,000 为 Level 4；登记页不能手选，FRA 要求跟着算出的级别；编辑页改了金额级别跟着变，只有 Sourcing admin 能手选别的级别，级别与门槛对不上时页面提示；已有案例不动。
 - 领导反馈（2026-11-20，截图转述）：Follow-ups 页能按地区（AP / EU / NA / CLS，按所属案例的 Region）和截止日（No due date / Past due date；按日历周 Due this week / Due next week；按从今天起的天数 Due in 7 days / Due in 8–14 days）筛选；Manager 在 Follow-ups 页与案例详情页的 Due 格子里直接改截止日；关最后一条待办（结案）时贴链接或上传文件（会议纪要、Outlook 邮件等）都行，被批准的反馈本身带附件也算。
 - 用户 2026-11-11（Dashboard 截图）：Dashboard 的 Action Status 下面单独列出 Saving related / BPG related / CQA related 三个数字（所选年份或周里还没关闭的待办，按现有自动分类），有超期的标红并写出几条；点一个数字到 Follow-ups 页，只看该分类未关闭的待办。
+- 领导反馈（2026-11-23，Teams 截图）：登记页有 "save" 按钮——填到一半要去开会，已填的内容不丢、不用从头再填。用户同日定：草稿只存在用户自己的浏览器里，不存服务器（"存储在服务器上一般是不允许的"）。
+- 领导反馈（2026-11-23，同一组截图）：上过会的案例能一键重新登记（"Bring back to review"），不用重填全部登记信息、只改价格或供应商，待办不丢；一个多零件号案例能拆开——例如 8 个零件号里 EU 的 6 个先批并挂待办，NA 的 2 个留 Pending 等更新再决定。
 
 ## Phase-1: 表单简化（反馈第一批）
 
@@ -482,3 +484,46 @@ Description: 领导 2026-11-20（截图转述）："这个case followup action�
 验证（2026-11-20，三个 Phase 一起）：pytest 661（含编辑页清空截止日、每日检查都把没截止日的 Overdue 改回 Open）（新增 tests/test_phase48_50.py 14 项）、前端回归 64（新增 4 条，改 1 条）、滚动回归 17、ruff 全过；临时实例 8063（本地库副本，SharePoint / 邮件 / Teams 全关）实物：SWAT-10555 改成 EU + CLS 后 Follow-ups 选 CLS 只剩它；Due 格子 "Set date" 点开存成 2026-12-04；只上传 `KW40 MM.xlsx` 与一封 `.msg`、链接留空批准最后一条待办，案例 Closed，详情页 Final PPT 格列出两份文件；394px 宽案例页与 Follow-ups 无横向滚动（截图 `.playwright-mcp/phase48-followups-cls.png`、`phase49-due-editing.png`、`phase50-detail-final-files.png`）。
 
 Spec: non-spec
+
+## Phase-51: 登记页存草稿（只存在本机浏览器）
+
+Status: `awaiting-acceptance`
+
+Description: 领导 2026-11-23（Teams 截图）："can we have a "save" button for registeration? in case we did partial inputs, but we have to join a call, to not lose all our entries that we have to start completely new with the registeration?" 用户同日定：不存服务器，只存在用户自己的浏览器（localStorage）；登记页加 Save draft 按钮、顶部 My drafts 列表（可存多份、可删），再加自动暂存兜底（忘了点 Save 就离开页面，回来时问要不要恢复）；附件不存，恢复时提示重新附上；60 天没动过的草稿自动清掉；正式提交成功后这份草稿删除。同一封反馈里的 Bring back to review 与拆分案例（Split）不在本 Phase，用户同日答复后见 Phase-52、Phase-53。
+
+实现（2026-11-23，只改前端）：`localStorage` 两个键，按账号分开（键名 `sc_reg_drafts_v1:<邮箱 FNV-1a 散列>` / `sc_reg_autosave_v1:…`，不写明文邮箱）；drafts 是 Save draft 存下的列表（最多 20 份，60 天没再存过的读取时清掉），autosave 是一份自动暂存。`regFormSnapshot` 收表单：`REG_DRAFT_FIELDS` 按依赖顺序列的字段、Region 勾选、币种、零件表原样文字（`pnGridDomRows`，读不准的数也照存）、排队附件的文件名（只为恢复时提醒，不算内容）。和刚画出的空白表单（`regFormBaseline`）一样就算没填过、不暂存。暂存时机：表单里 input / change / paste / click / focusout 后 800ms、`render()` 开头（换页 / 重画提交页前）、`pagehide`（关标签页 / 刷新）。画出空白提交页时有暂存就在表单顶部问 Restore / Discard；没理会、直接填新内容时，旧暂存先收进 My drafts 再被覆盖（`regKeepAsDraft`，不丢）。My drafts 列表（Open / Delete，Delete 要确认；当前打开的标 "open"），Open / Restore 前若当前有没存的输入先 `confirm`。填回（`applyRegSnapshot`）按用户操作同样触发 input / change：案例号提示、金额汇总、欧元对照、Decision Level、BPG / FRA 警告、Family / CCB 追问都跟着更新；零件表整个按草稿重画并重新接线（币种切换改为现查表格，不再用闭包里的旧表格）；已不在下拉框里的值（多为已过去的会议日期）回到第一项并在提示里写明，附件提示重新附上。正式提交成功后删掉这份草稿与暂存，表单回到空白、不再询问；提交期间换了页的，回来询问的若是刚提交的内容也一并收起。存储被禁用 / 满了时 Save draft 提示存不了。manager-quick-start、README 同步。
+
+验证（2026-11-23）：前端回归 67（新增 3 条：存草稿 → 重新打开页面 → Open 全部填回（含两行零件、原样价格文字、€ 汇总、Level 2、EU + CLS、Family 追问）→ 再存覆盖同一份 → 提交后草稿与键都删掉、回来不再询问；离开页面 / 关标签页后 Restore、Discard，不理会询问直接填新内容时旧内容进 My drafts，Open 前确认、Delete 确认；61 天前的草稿被清掉、过期会议日期与附件提示、换账号看不到），滚动回归 17，pytest 661、ruff（后端未改）；临时实例 8063（本地库副本，Graph / SharePoint 全关）用测试账号实物走查：存草稿后改 Presenter 再刷新页面，回来出现 Restore 询问与 My drafts，Restore 后 Presenter、B/2026/00135 的 comeback 提示、€7,838,054、Level 2 都回来；手机宽度（约 399px）无横向滚动（截图 `.playwright-mcp/phase51-drafts-desktop.png`、`phase51-drafts-mobile.png`）。服务器上没有任何新数据。
+
+审查修复（2026-11-23，用户让查 bug，三个独立审查代理 + 逐条复现）：换账号后 Bring back 会带出上一个账号的恢复询问（`setCurrentUser` 换账号清掉询问与待填回内容，`bringBackToReview` 清掉旧询问）；换内容时排队的附件留在表单上、会跟着别的登记上传（Open / Restore / Bring back 清空 `SUBMIT_FILES`，有附件时先确认）；登录过期后 Save draft 存到空账号名下（表单上的按钮一律按表单主人 `regOwner()` 存取）；慢提交期间被收进 My drafts 的同样内容提交后还留着（`regAfterSubmit` 按内容一并删）；已在填表时点 Submit 导航把表单重画成询问（`goToView` 不再重画）；收进 My drafts 存不进去时不再丢掉暂存（`regKeepAsDraft` 返回成败、重复内容不重复存）。已知限制：同一账号同时开两个提交页只有一份自动暂存（各自点 Save draft 不受影响）。前端回归新增 2 条（审查场景各一遍、换账号后 Bring back）。
+
+Spec: non-spec
+
+## Phase-52: Bring back to review（重新登记、待办转过去）
+
+Status: `awaiting-acceptance`
+
+Description: 领导 2026-11-23（Teams 截图）："or can we design a Bottom to re-register a previously presented case? "Bring back to review" So the buyer do not need to repeat all the Registration info again. Just need to update the sourced price, or supplier name and we can keep the follow up actions, not lost"；另附登记页截图："seems there was such an idea, not sure how to copy old Registration and just update it and mention as a bring back"（现状：登记页输入已有 SWAT 号会提示 comeback，但表单是空的）。用户同日定：所有登录用户可点；确认后上次没关的待办转到新的一次上会；演示文件不带、重新附。
+
+实现（2026-11-23）：案例详情页右上角 "↩ Bring back to review"（`bringBackButtonHtml`）：只在最新一次登场、上过会（有决议，或会议日期已过——上过会仍 Pending 的也算）、已登录时出现；同一 SWAT 号已有待确认的登记时按钮变灰并说明。点了 `caseToRegSnapshot` 把这次登场转成登记表的样子（与 Phase-51 草稿同一格式，走同一套填回）：案例号、Presenter、币种（外币登记的按原币，金额用 *Entered）、bundle 金额、零件行（件价 / 模具费按原币，老记录行上没有的项目 / 类型 / 供应商用案例级的）、Region、Family / Cluster / Parent PF / Part Family Code、Case Comments、商务字段，筛查答案取这次登场的登记单（`caseRegistration`，Excel 导入的没有就留空）；会议日期不带（自己选）、演示文件不带。提交页顶部写明 "Brought back from …（周、决议）"、要改什么、确认后待办会转过来；提交页上原有的未提交暂存先收进 My drafts。服务端：`POST /api/submissions/{id}/confirm` 对 comeback 登记（`existingSwatId`）调用 `logic.carry_open_follow_ups`：同一 SWAT 号之前各次登场里未关闭的待办整条搬到新的一次（编号、反馈、提醒记录不变，记 `carriedFrom` {caseId, week}），已关闭的留下；旧的一次记 `followUpsMoved`（转到哪次、哪一周、几条），两边 actionStatus 重算。对所有 comeback 都生效（手输已有案例号的同样是重新上会）。旧的一次只剩已关闭待办时不要求 Final PPT（`has_final_files` / 前端 `hasFinalFiles` 认 `followUpsMoved`，结案在新的一次），编辑旧记录不被规则 2 拦；编辑保存时 `carriedFrom` 以库里为准（`_settle_task`）。详情页：搬来的待办带 "from 2026-KWxx" 标签，旧的一次写明 "N open follow-up actions moved to the 2026-KWxx meeting …" 并可点过去。manager-quick-start、README 同步。
+
+验证（2026-11-23，与 Phase-53 一起）：pytest 677（新增 tests/test_phase52.py 8 项：未关的转过去、已关的留下、两边标记与状态、待办接口照常找到；旧记录无最终文件也能保存；编辑新记录保留来源且不认浏览器带来的；首次登记 / 别的案例不动、多次旧登场都转并各记来源）、前端回归 73（新增 2 条：KW43 的按钮与 "from 2026-KW39" 标签、KW39 的转出说明与跳转、预填全部字段（USD 原币、两行零件、筛查答案）、不带演示文件、改价改供应商后提交载荷；未登录 / 未上会 / 上过会仍 Pending / 已有待确认登记四种情况）、滚动回归 17、ruff；临时实例 8063（本地库副本，给 B/2026/00135 加一条未关 + 一条已关待办）实物走查：Bring back 预填 10 行零件与 €4,070,000、Level 2、comeback 提示；Excel 导入案例缺的筛查 / 商务答案提交时一次列出，补齐后提交 SUB-0001，Approval 页 Confirm 后 FU-DEMO1 到了 2026-KW48（标 from 2026-KW39），已关的 FU-DEMO2 留在 KW39，KW39 记 "moved to 2026-KW48"。
+
+审查修复（2026-11-23）：Final PPT 豁免过宽——改为只管转走那一刻留下的已关闭待办（`followUpsMoved[].keptTaskIds`、`follow_ups_moved_on`），之后在旧记录上新加的待办关完照样要最终文件；编辑保存按这次要存的待办判断（`has_final_files_for_edit`，结案文件与反馈附件仍看库里的案例），前端同步；预填的三位小数价格（"1.234"）被当成歧义拦住提交——预填的数标为已确认（同编辑页原值）；只从更早的登场转待办（`appearance_key`），并在确认这一刻判断有没有更早的登场（不再看提交时的 `existingSwatId`）；新案例先落库拿到最终行号再记 `toCaseId`（删过案例后行号会往后跳）；再次上会前打开的旧记录编辑页保存时说明待办已转到哪一周、请刷新；手动提醒外发期间待办被转走时，投递结果按待办编号回填到它现在所在的记录。已知影响：旧记录的待办全转走后 Action Status 为空（显示 —），重导出那一周的纪要不再列这些待办。pytest 新增 4 项。
+
+Spec: non-spec
+
+## Phase-53: 拆分案例（勾选零件号拆成新案例）
+
+Status: `awaiting-acceptance`
+
+Description: 领导 2026-11-23（Teams 截图）："would it be possible that we add a function to the cockpit to split the cases? E.g a case have 8 PNs, 2 belongs to NA, and 6 belongs to EU. We can approve EU case with certain follow up actions and leave 2 NA ones pending for a further update and decision"。用户同日定：做拆分；拆出的案例编号用原号加后缀。
+
+实现（2026-11-23）：案例详情页 "Split case"（Manager；最新一次登场、两个以上零件号）打开拆分面板（`splitPanelHtml`）：零件行勾选、新案例 Region（默认原案例的）、新案例与原案例各自的 Peak Year / Lifetime Spend（按案例原币，同编辑页；原案例的默认 = 合计 − 新案例的，经理改过就不再跟着变），按钮写明新编号（`nextSplitId`：原号 + "-2"，占用了就 -3…，同时避开已有案例与登记单）。前端先按同样文案一次列全缺项。`POST /api/cases/{rowId}/split`（Manager，`SplitIn`）：`logic.split_problems`（至少两个零件号、勾了且没全勾、最新一次登场、Region、四个金额 > 0）→ `logic.split_case`：新案例复制原案例登记信息，换 id / 编号 / 同周下一个 case #、Region，决议 PENDING、待办 / 演示文件 / 结案文件 / 结案链接清空（文件不复制，免得删一边丢另一边）、去掉 Excel 导入来源（以后重导那一周不会把它删掉），Committee Discussion 写 "Split from …（周）: N part numbers moved …"，记 `splitFrom`；两边零件行、汇总的项目 / 类型 / 供应商、单零件的顶层字段（`sync_row_commercial`）、金额（沿用案例自己的汇率折算欧元，有汇率的记 *Entered）各自更新；Decision Level 新案例按其 Lifetime Spend 定，原案例按 `edit_decision_level`（金额变了才重算，admin 设的例外不被冲掉）；原案例记 `splitInto`。拆分后的成功提示、两边详情页标题下 "⑂ Split from … / N part numbers split into …" 可点跳转；面板打开时暂停每小时刷新。manager-quick-start、README 同步。
+
+验证（2026-11-23）：pytest 新增 tests/test_phase53.py 4 项（4 个零件拆 2 个：后缀、Pending、同周、case #、金额与级别 Level 3 / Level 2、供应商汇总、两边互记；再拆后缀 -3、只剩一个零件号时顶层字段；待办留在原案例；权限 / 404 / 六种缺项各自的文案且被拦时不动；只有最新一次可拆、编号避开登记单）；前端回归新增 2 条（USD 案例的面板文案与币种、缺项一次列全、原案例金额自动减与手改后不再跟、提交载荷、成功提示、两边互链跳转；User / 旧记录看不到按钮）；临时实例 8063 实物：在 Bring back 后的 2026-KW48 记录上拆出 R004G206、R004J281 → B/2026/00135-2（Pending、NA、case #2、€700,000 → Level 4），原案例剩 8 个零件号、€3,370,000、Level 2，待办 FU-DEMO1 留在原案例；拆出的案例会议还没开，所以没有 Bring back 按钮；约 399px 宽面板无横向滚动（截图 `.playwright-mcp/phase53-split-panel.png`）。
+
+审查修复（2026-11-23）：两个经理同时拆、按位置勾的会移错行——面板带上打开时看到的全部零件号（`expectedPartNumbers`），对不上就拒绝并请刷新；原案例记的 `splitInto.caseId` 改为新案例落库后的真实行号；服务端与页面对"最新一次登场"的判断统一（年份、周、案例号，`appearance_key`）；拆出的案例沿用原案例的登记单（页面筛查答案 / Bring back 预填，服务端登记人改 Case Comments）；去掉 Excel 原决议文字 `decisionText`，原案例只剩一行时把行上的 SWAT 号放到顶层（演示文件匹配照样认得）；删除拆出的案例时原案例上指向它的拆分记录一起去掉。已知限制：Excel 重导拆分所在那一周会把原案例恢复成导入时的样子（拆出的案例保留）；拆分前已打开的原案例编辑页再保存会写回旧的零件行（与其他同时编辑一样以后存的为准）；案例级的摊销 / 产能数字两边各留一份。pytest 新增 4 项。
+
+Spec: non-spec
+

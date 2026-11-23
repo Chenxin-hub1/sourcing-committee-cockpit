@@ -246,6 +246,19 @@ class TaskEditIn(FollowUpIn):
     id: Text = ""
 
 
+class SplitIn(In):
+    """v3 Phase-53：拆分案例。partIndexes = 要移到新案例的零件行（从 0 数）；金额按案例原币，空 = 0（由 split_problems 报缺）。"""
+
+    partIndexes: Annotated[list[Annotated[int, Field(ge=0, le=49)]], Field(max_length=50)] = Field(default_factory=list)
+    # 打开面板时看到的全部零件号（按顺序）；服务端核对没被别人改过，对不上就拒绝（None = 旧页面不核对）
+    expectedPartNumbers: Annotated[list[Text], Field(max_length=50)] | None = None
+    region: Region = ""
+    peakYearSpend: Spend | None = None
+    lifetimeSpend: Spend | None = None
+    remainingPeakYearSpend: Spend | None = None
+    remainingLifetimeSpend: Spend | None = None
+
+
 class TaskDueDateIn(In):
     """v3 Phase-49：只改一条待办的截止日（Follow-ups 页 / 案例详情页的 Due 格子）；空 = 清掉截止日。"""
 

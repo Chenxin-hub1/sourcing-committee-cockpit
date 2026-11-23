@@ -2824,6 +2824,374 @@ try{
     await context.close();
   });
 
+  // ---------- v3 Phase-51：登记草稿只存在本机浏览器 ----------
+  const regKeys = page => page.evaluate(()=>Object.keys(localStorage).filter(k=>k.startsWith('sc_reg_')).sort());
+  async function fillRegistration(page){
+    for(const [id,value] of Object.entries({fExistingSwat:'B/2026/00135', pnPartNumber_0:'R004F937', pnPartDescription_0:'MBEAL NORC Switch assy',
+      pnProject_0:'2028 MBEAL SBS', pnSupplier_0:'ODW-Elektrik GmbH', pnPcPriceCQA_0:'0,0865 Euro/pc', fBundlePeak:'1281849', fBundleLife:'7838054', fDiscussionIn:'Half done before the call'})){
+      await page.locator('#'+id).fill(value);
+    }
+    await page.locator('#fRegionIn input[value="EU"]').check();
+    await page.locator('#fRegionIn input[value="CLS"]').check();
+    await page.locator('#qFamily').selectOption('Yes');
+    await page.locator('#qFamilyAligned').selectOption('Yes');
+  }
+
+  await test('Save draft keeps a half-filled registration in this browser; Open fills it back, Submit deletes it (v3 Phase-51)', async()=>{
+    let submitted;
+    const {page, context} = await fixture({user:'user', api:async(route,path)=>{
+      if(path!=='/api/submissions') return false;
+      submitted = route.request().postDataJSON();
+      await route.fulfill({json:{subId:'SUB-DRAFT', snapshot:empty}});
+      return true;
+    }});
+    await goTo(page, 'submit');
+    assert.equal(await page.locator('#regDrafts').count(), 0, 'No drafts yet');
+    await page.locator('#saveDraftBtn').click();
+    assert.match(await page.locator('#scToast').innerText(), /Nothing to save yet/);
+    await fillRegistration(page);
+    await page.locator('#pnPartNumber_0').press('Enter');  // 第二行
+    await page.locator('#pnPartNumber_1').fill('R004F938');
+    await page.locator('#saveDraftBtn').click();
+    assert.match(await page.locator('#scToast').innerText(), /Draft saved .* in this browser/);
+    assert.deepEqual(await page.locator('#regDrafts .reg-draft-row b').allTextContents(), ['B/2026/00135 · MBEAL NORC Switch assy']);
+    // 存在本机：键里没有明文邮箱；服务器一次也没被叫到
+    const keys = await regKeys(page);
+    assert.equal(keys.length, 1);
+    assert.ok(keys.every(k=>!k.includes('@') && !k.includes('test.user')), JSON.stringify(keys));
+    assert.equal(submitted, undefined);
+
+    // 关掉再打开（同一浏览器）：My drafts 还在，打开后全部填回
+    await page.reload();
+    await page.locator('#app h1').waitFor();
+    await goTo(page, 'submit');
+    assert.equal(await page.locator('#regDraftOffer').count(), 0, 'A saved draft is not offered as unsaved entries');
+    assert.equal(await page.locator('#fExistingSwat').inputValue(), '', 'The form opens empty');
+    await page.locator('[data-reg-open]').click();
+    assert.equal(await page.locator('#fExistingSwat').inputValue(), 'B/2026/00135');
+    assert.match(await page.locator('#caseNoHint').innerText(), /not in the Database yet/);
+    assert.deepEqual(await page.locator('[data-pn-grid="submit"] tbody tr').evaluateAll(trs=>trs.map(tr=>tr.querySelector('[data-pn-field="partNumber"]').value)), ['R004F937','R004F938']);
+    assert.equal(await page.locator('#pnPcPriceCQA_0').inputValue(), '0,0865 Euro/pc', 'Cells are kept as typed');
+    assert.equal(await page.locator('#totalLifetimeDisplay').innerText(), await page.evaluate(()=>fmtMoney(7838054,'EUR')));
+    assert.equal(await page.locator('#fDecisionLevelIn').inputValue(), 'Level 2', 'Decision Level follows the restored spend');
+    assert.deepEqual(await page.evaluate(()=>checkedRegions('fRegionIn')), ['EU','CLS']);
+    assert.equal(await page.locator('#familyBlock').isVisible(), true);
+    assert.equal(await page.locator('#qFamilyAligned').inputValue(), 'Yes');
+    assert.equal(await page.locator('#fDiscussionIn').inputValue(), 'Half done before the call');
+    assert.match(await page.locator('#regDraftNotice').innerText(), /Draft opened — from/);
+    assert.match(await page.locator('#regDrafts').innerText(), /open/);
+
+    // 再改再存：覆盖同一份，不多出一份
+    await page.locator('#pnSupplier_0').fill('ODW-Elektrik GmbH (new quote)');
+    await page.locator('#saveDraftBtn').click();
+    assert.equal(await page.locator('#regDrafts .reg-draft-row').count(), 1);
+
+    // 提交成功：草稿删掉，表单回到空白，不再问要不要恢复
+    await page.locator('[data-pn-grid="submit"] tbody tr:nth-child(2) [data-remove-pn]').click();
+    await page.locator('#qECM').selectOption('No');
+    await page.locator('#qBPG').selectOption('Yes');
+    await fillCommercial(page, {pnPcPriceCQA_0:'0.0865'});
+    await page.locator('#submitCaseBtn').click();
+    await page.waitForFunction(()=>document.getElementById('submitBanner')?.textContent.includes('SUB-DRAFT'));
+    assert.equal(submitted.caseNo, 'B/2026/00135');
+    assert.deepEqual(submitted.partNumbers.map(r=>[r.partNumber, r.recommendedSupplier]), [['R004F937','ODW-Elektrik GmbH (new quote)']]);
+    assert.deepEqual(await regKeys(page), []);
+    assert.equal(await page.locator('#regDraftBar').innerText(), '');
+    await goTo(page, 'database');
+    await goTo(page, 'submit');
+    assert.equal(await page.locator('#regDraftOffer').count(), 0);
+    await context.close();
+  });
+
+  await test('Leaving the page keeps unsaved entries: Restore / Discard, and new typing keeps the old ones as a draft (v3 Phase-51)', async()=>{
+    const {page, context} = await fixture({user:'user'});
+    await goTo(page, 'submit');
+    await fillRegistration(page);
+    await goTo(page, 'database');                 // 没点 Save 就走了
+    await goTo(page, 'submit');
+    assert.equal(await page.locator('#fExistingSwat').inputValue(), '');
+    assert.match(await page.locator('#regDraftOffer').innerText(), /not submitted or saved as a draft \(B\/2026\/00135 · MBEAL NORC Switch assy\)/);
+    await page.locator('#regOfferRestore').click();
+    assert.equal(await page.locator('#fExistingSwat').inputValue(), 'B/2026/00135');
+    assert.match(await page.locator('#regDraftNotice').innerText(), /Unsaved entries restored — from/);
+    // 关标签页（pagehide）也暂存
+    await page.locator('#fPresenter').fill('Colleague Presenter');
+    await page.reload();
+    await page.locator('#app h1').waitFor();
+    await goTo(page, 'submit');
+    await page.locator('#regOfferDiscard').click();
+    assert.equal(await page.locator('#regDraftBar').innerText(), '');
+    assert.deepEqual(await regKeys(page), [], 'Discard removes the stash');
+    // 不理会询问、直接开始填新的：旧内容收进 My drafts，不被覆盖
+    await page.locator('#fExistingSwat').fill('SWAT-OLD');
+    await goTo(page, 'database');
+    await goTo(page, 'submit');
+    await page.locator('#fExistingSwat').fill('SWAT-NEW');
+    await page.locator('#fExistingSwat').blur();
+    await page.waitForFunction(()=>!document.getElementById('regDraftOffer'));
+    assert.deepEqual(await page.locator('#regDrafts .reg-draft-row b').allTextContents(), ['SWAT-OLD · no part number yet']);
+    // 打开那份草稿时，当前没存的内容要先确认
+    let asked = '';
+    page.once('dialog', d=>{ asked = d.message(); d.dismiss(); });
+    await page.locator('[data-reg-open]').click();
+    assert.match(asked, /Replace what you have entered/);
+    assert.equal(await page.locator('#fExistingSwat').inputValue(), 'SWAT-NEW');
+    page.once('dialog', d=>d.accept());
+    await page.locator('[data-reg-delete]').click();
+    assert.equal(await page.locator('#regDrafts').count(), 0);
+    await context.close();
+  });
+
+  await test('Drafts are per account, expire after 60 days, and flag a meeting date or files that need redoing (v3 Phase-51)', async()=>{
+    const {page, context} = await fixture({user:'user'});
+    await goTo(page, 'submit');
+    await page.locator('#fExistingSwat').fill('SWAT-77');
+    await page.locator('#fFiles').setInputFiles({name:'Deck.pptx', mimeType:'application/vnd.openxmlformats-officedocument.presentationml.presentation', buffer:Buffer.from('x')});
+    await page.locator('#saveDraftBtn').click();
+    assert.match(await page.locator('#scToast').innerText(), /Attached files are not kept/);
+    // 把这份草稿的会议日期改成早已过去的周三，再存一份 61 天前的旧草稿
+    await page.evaluate(()=>{
+      const key = Object.keys(localStorage).find(k=>k.startsWith('sc_reg_drafts_v1:'));
+      const list = JSON.parse(localStorage.getItem(key));
+      list[0].data.fields.fMeetingDate = '2026-01-07';
+      list.push({id:'D-OLD', savedAt:new Date(Date.now()-61*86400000).toISOString(), title:'Old', data:list[0].data});
+      localStorage.setItem(key, JSON.stringify(list));
+    });
+    await goTo(page, 'database');
+    await goTo(page, 'submit');
+    assert.deepEqual(await page.locator('#regDrafts .reg-draft-row b').allTextContents(), ['SWAT-77 · no part number yet'], 'The 61-day-old draft is gone');
+    page.once('dialog', d=>d.accept());  // 文件还在排队，表单算“没改过”，不会问；保险起见接受
+    await page.locator('[data-reg-open]').click();
+    const note = await page.locator('#regDraftNotice').innerText();
+    assert.match(note, /meeting date you picked is no longer available/);
+    assert.match(note, /Attach the presentation files again before submitting: Deck\.pptx/);
+    assert.notEqual(await page.locator('#fMeetingDate').inputValue(), '2026-01-07');
+    // 另一个账号在同一浏览器里看不到
+    await page.evaluate(()=>{ setCurrentUser({...state.user, email:'someone.else@zf.com', name:'Someone Else'}); regFormBaseline = null; render(); });
+    await goTo(page, 'submit');
+    assert.equal(await page.locator('#regDrafts').count(), 0);
+    assert.equal(await page.locator('#regDraftOffer').count(), 0);
+    await context.close();
+  });
+
+  // ---------- v3 Phase-52：Bring back to review ----------
+  const bbBase = {swatId:'B/2026/00135', partDescription:'MBEAL NORC Switch assy', partNumber:'R004F937', cluster:'Electronics, EA and Pyro',
+    region:'EU + NA', presenter:'Xiangwei Chen', meetingYear:2026, decisionLevel:'Level 2',
+    spendCurrency:'EUR', fx:{currency:'USD', perEur:'1.17', basis:'OP 2026'}, peakYearSpend:1095597, lifetimeSpend:6699191,
+    peakYearSpendEntered:'1281849', lifetimeSpendEntered:'7838054', toolingPayment:'Lumpsum', fraAvailable:'Yes', bpgAvailable:'Yes',
+    submitterComments:'2 NA SWAT cases still to be added', committeeDiscussion:'', createdDate:'Oct 14, 2026, 9:00 AM',
+    partNumbers:[
+      {partNumber:'R004F937', partDescription:'MBEAL NORC Switch assy', project:'2028 MBEAL SBS', sourcingType:'New', recommendedSupplier:'ODW-Elektrik GmbH', pcPriceCQA:'0.0739', pcPriceCQAEntered:'0.0865', supplierPriceLanded:'0.07', supplierPriceLandedEntered:'0.0819', toolingCQA:'1000', toolingCQAEntered:'1170', supplierToolingCost:'900', supplierToolingCostEntered:'1053', averageVolume:120000},
+      {partNumber:'R004G206', partDescription:'MBEAL NORC Switch assy', project:'2028 MBEAL SBS', sourcingType:'New', recommendedSupplier:'ODW-Elektrik GmbH', pcPriceCQA:'0.0739', pcPriceCQAEntered:'0.0865', supplierPriceLanded:'1.0547', supplierPriceLandedEntered:'1.234', toolingCQA:'0', toolingCQAEntered:'0', supplierToolingCost:'0', supplierToolingCostEntered:'0'},
+    ]};
+  const bbCases = (extra={}) => [
+    {...bbBase, id:'C-B1', weekNum:39, caseNumber:7, meetingDecision:'REJECTED', meetingDateISO:'2026-09-23',
+      followUpsMoved:[{toCaseId:'C-B2', week:'2026-KW43', count:1, when:'Oct 21'}],
+      followUps:[{id:'FU-OLD', task:'Old closed task', status:'Closed', responsible:'A', dueDate:'2026-09-30', tags:[], notifyEmail:'a@zf.com'}]},
+    {...bbBase, id:'C-B2', weekNum:43, caseNumber:5, meetingDecision:'REJECTED', meetingDateISO:'2026-10-21', actionStatus:'Overdue',
+      followUps:[{id:'FU-MOVED', task:'To add the 2 NA SWAT cases into the bundle', status:'Overdue', responsible:'SP Cesar', dueDate:'2026-11-04', tags:[], notifyEmail:'sp.cesar@zf.com', carriedFrom:{caseId:'C-B1', week:'2026-KW39'}}], ...extra},
+  ];
+  const bbRegistration = {subId:'SUB-0007', status:'Registration Confirmed', approvedSwatId:'B/2026/00135', caseId:'B/2026/00135',
+    submittedAt:'Oct 14, 2026, 9:00 AM', submitterName:'Xiangwei Chen', partNumber:'R004F937', partDescription:'MBEAL NORC Switch assy',
+    isFamilyCase:'Yes', familyAligned:'Yes', involvesECM:'No', ccbApproved:'—'};
+
+  await test('Bring back to review fills the registration from the last appearance; moved follow-ups show where they came from (v3 Phase-52)', async()=>{
+    let submitted;
+    const {page, context} = await fixture({user:'user', api:async(route,path)=>{
+      if(path!=='/api/submissions') return false;
+      submitted = route.request().postDataJSON();
+      await route.fulfill({json:{subId:'SUB-0008', snapshot:empty}});
+      return true;
+    }});
+    await page.evaluate(({cases, sub})=>applySnapshot({cases:cases.map(c=>mkCase(c)), submissions:[sub]}), {cases:bbCases(), sub:bbRegistration});
+    await page.evaluate(()=>goToDetail('B/2026/00135'));
+    // 最新一次（KW43）：按钮在；没关的待办标着从 KW39 转来
+    assert.equal(await page.locator('[data-bring-back="C-B2"]').count(), 1);
+    assert.equal(await page.locator('#editCaseBtn').count(), 0, 'A User has no Edit Case, but can bring the case back');
+    assert.equal(await page.locator('tr[data-task-expand="FU-MOVED"] .carried-tag').innerText(), 'from 2026-KW39');
+    // 旧的一次（KW39）：没有按钮；写明待办转到了 KW43，可点过去
+    await page.locator('.tl-item[data-idx="0"]').click();
+    assert.equal(await page.locator('#bringBackBtn').count(), 0, 'Only the latest appearance can be brought back');
+    assert.match(await page.locator('.moved-note').innerText(), /1 open follow-up action moved to the 2026-KW43 meeting when the case came back for review/);
+    await page.locator('[data-view-entry]').click();
+    assert.equal(await page.locator('[data-bring-back="C-B2"]').count(), 1);
+
+    await page.locator('[data-bring-back="C-B2"]').click();
+    assert.equal(await page.locator('#app h1').innerText(), 'Submit a Sourcing Case');
+    assert.match(await page.locator('#regDraftNotice').innerText(), /Brought back from B\/2026\/00135 \(2026-KW43, REJECTED\) — everything from that registration is filled in/);
+    assert.equal(await page.locator('#fExistingSwat').inputValue(), 'B/2026/00135');
+    assert.match(await page.locator('#caseNoHint').innerText(), /already in the Database \(2 previous entries\)/);
+    assert.equal(await page.locator('#fCurrency').inputValue(), 'USD', 'A USD registration comes back in USD');
+    assert.deepEqual([await page.locator('#fBundlePeak').inputValue(), await page.locator('#fBundleLife').inputValue()], ['1281849','7838054']);
+    assert.deepEqual(await page.locator('[data-pn-grid="submit"] tbody tr').evaluateAll(trs=>trs.map(tr=>['partNumber','recommendedSupplier','pcPriceCQA','toolingCQA'].map(k=>tr.querySelector(`[data-pn-field="${k}"]`).value))),
+      [['R004F937','ODW-Elektrik GmbH','0.0865','1170'], ['R004G206','ODW-Elektrik GmbH','0.0865','0']]);
+    assert.deepEqual(await page.evaluate(()=>checkedRegions('fRegionIn')), ['EU','NA']);
+    assert.deepEqual(await Promise.all(['fPresenter','fClusterIn','fToolingPayment','qFRA','qBPG','qFamily','qFamilyAligned','qECM','qCCB','fDiscussionIn'].map(id=>page.locator('#'+id).inputValue())),
+      ['Xiangwei Chen','Electronics, EA and Pyro','Lumpsum','Yes','Yes','Yes','Yes','No','','2 NA SWAT cases still to be added']);
+    assert.equal(await page.locator('#familyBlock').isVisible(), true);
+    assert.equal(await page.locator('#fileQueue li').count(), 0, 'Presentation files are not carried over');
+    // 改了供应商与价格就能提交（汇率按测试里的 USD 设定）
+    await page.evaluate(()=>{ FX_SETTINGS.perEur = {USD:'1.17'}; });
+    await page.locator('#pnSupplier_0').fill('New Supplier s.r.o.');
+    await page.locator('#pnPcPriceCQA_0').fill('0.0799');
+    await page.locator('#submitCaseBtn').click();
+    await page.waitForFunction(()=>document.getElementById('submitBanner')?.textContent.includes('SUB-0008'));
+    assert.equal(submitted.caseNo, 'B/2026/00135');
+    assert.equal(submitted.currency, 'USD');
+    assert.deepEqual(submitted.partNumbers.map(r=>[r.partNumber, r.recommendedSupplier, r.pcPriceCQA]), [['R004F937','New Supplier s.r.o.','0.0799'],['R004G206','ODW-Elektrik GmbH','0.0865']]);
+    assert.equal(submitted.partNumbers[1].supplierPriceLanded, '1.234', 'A stored 3-decimal price goes through unchanged, not flagged as ambiguous');
+    assert.equal(submitted.isFamilyCase, 'Yes');
+    await context.close();
+  });
+
+  await test('Bring back is offered only to logged-in users, only after the meeting, and not twice (v3 Phase-52)', async()=>{
+    for(const [user, extra, subs, want] of [
+      [null, {}, [], 0],                                                     // 没登录
+      ['user', {meetingDecision:'PENDING', meetingDateISO:'2027-01-06'}, [], 0],  // 还没上会
+      ['user', {meetingDecision:'PENDING', meetingDateISO:'2026-12-16'}, [], 1],  // 上过会、仍 Pending（如 NA 那 2 个）
+      ['user', {}, [{...bbRegistration, subId:'SUB-0009', status:'Waiting for Registration Confirmation', submittedAt:'Dec 19, 2026'}], 'disabled'],
+    ]){
+      const {page, context} = await fixture(user ? {user} : {});
+      await page.evaluate(({cases, subs})=>applySnapshot({cases:cases.map(c=>mkCase(c)), submissions:subs}), {cases:bbCases(extra), subs});
+      await page.evaluate(()=>goToDetail('B/2026/00135'));
+      const btn = page.locator('#bringBackBtn');
+      if(want==='disabled'){ assert.equal(await btn.isDisabled(), true); assert.match(await btn.getAttribute('title'), /already waiting for confirmation/); }
+      else assert.equal(await btn.count(), want, JSON.stringify({user, extra}));
+      await context.close();
+    }
+  });
+
+  await test('Draft edge cases from the review: queued files, Submit nav, account switch, expired login, slow submit (v3 Phase-51)', async()=>{
+    let pending;
+    const {page, context} = await fixture({user:'user', api:async(route,path)=>{
+      if(path!=='/api/submissions') return false;
+      pending = route; return true;
+    }});
+    await page.evaluate(({cases, sub})=>applySnapshot({cases:cases.map(c=>mkCase(c)), submissions:[sub]}), {cases:bbCases(), sub:bbRegistration});
+    await goTo(page, 'submit');
+    // 打开另一份草稿：排队的附件属于被换掉的内容，先问、再清掉
+    await page.locator('#fExistingSwat').fill('CASE-B');
+    await page.locator('#saveDraftBtn').click();
+    await goTo(page, 'database'); await goTo(page, 'submit');
+    await page.locator('#fExistingSwat').fill('CASE-A');
+    await page.locator('#fFiles').setInputFiles({name:'A-deck.pptx', mimeType:'application/vnd.ms-powerpoint', buffer:Buffer.from('x')});
+    await page.locator('#saveDraftBtn').click();
+    let asked = '';
+    page.once('dialog', d=>{ asked = d.message(); d.accept(); });
+    await page.locator('.reg-draft-row:has-text("CASE-B") [data-reg-open]').click();
+    assert.match(asked, /attached file \(A-deck\.pptx\) will be removed/);
+    assert.equal(await page.locator('#fExistingSwat').inputValue(), 'CASE-B');
+    assert.equal(await page.locator('#fileQueue li').count(), 0);
+    // 已在填表时再点 Submit：表单原样，不变成"要不要恢复"
+    await page.locator('#fPresenter').fill('Typed presenter');
+    await page.locator('#sidenav [data-nav="submit"]').click();
+    assert.equal(await page.locator('#fPresenter').inputValue(), 'Typed presenter');
+    assert.equal(await page.locator('#regDraftOffer').count(), 0);
+    // 登录过期（表单还在）时点 Save draft：记在原账号名下，重新登录后看得到
+    await page.evaluate(()=>setCurrentUser(null));
+    await page.locator('#saveDraftBtn').click();
+    await page.evaluate(user=>{ setCurrentUser(user); render(); }, USER);
+    assert.equal(await page.locator('#regDrafts .reg-draft-row').count(), 2, 'CASE-B (updated) and CASE-A');
+    // 慢提交期间离开又回来、无视询问开始填新的：刚提交成功的内容不会留在 My drafts
+    await page.locator('.reg-draft-row:has-text("CASE-A") [data-reg-delete]').click({noWaitAfter:true}).catch(()=>{});
+    await goTo(page, 'database'); await goTo(page, 'submit');
+    if(await page.locator('#regOfferDiscard').count()) await page.locator('#regOfferDiscard').click();
+    await page.evaluate(()=>{ const k = Object.keys(localStorage).find(x=>x.startsWith('sc_reg_drafts_v1:')); localStorage.removeItem(k); refreshRegDraftBar(); });
+    await fillRegistration(page);
+    await page.locator('#qECM').selectOption('No'); await page.locator('#qBPG').selectOption('Yes');
+    await fillCommercial(page, {pnPcPriceCQA_0:'0.0865'});
+    await page.locator('#submitCaseBtn').click();
+    await page.waitForFunction(()=>API.pendingWrites===1);
+    await goTo(page, 'database'); await goTo(page, 'submit');
+    assert.equal(await page.locator('#regDraftOffer').count(), 1);
+    await page.locator('#fExistingSwat').fill('SOMETHING-NEW');
+    await page.locator('#fExistingSwat').blur();
+    await page.waitForFunction(()=>!document.getElementById('regDraftOffer'));
+    await pending.fulfill({json:{subId:'SUB-SLOW', snapshot:empty}});
+    await page.waitForFunction(()=>API.pendingWrites===0);
+    assert.equal(await page.evaluate(()=>regDrafts().length), 0, 'The submitted entries are not left behind as a draft');
+    await context.close();
+  });
+
+  await test('Bring back after an account switch shows nothing of the previous account (v3 Phase-51 / 52)', async()=>{
+    const {page, context} = await fixture({user:'user'});
+    await page.evaluate(({cases, sub})=>applySnapshot({cases:cases.map(c=>mkCase(c)), submissions:[sub]}), {cases:bbCases(), sub:bbRegistration});
+    await goTo(page, 'submit');
+    await page.locator('#fExistingSwat').fill('A-SECRET-CASE');
+    await goTo(page, 'database'); await goTo(page, 'submit');
+    assert.equal(await page.locator('#regDraftOffer').count(), 1);
+    await goTo(page, 'database');
+    await page.evaluate(user=>{ setCurrentUser(null); render(); setCurrentUser(user); render(); }, {...MANAGER});
+    await page.evaluate(()=>goToDetail('B/2026/00135'));
+    await page.locator('[data-bring-back]').click();
+    assert.equal(await page.locator('#regDraftOffer').count(), 0);
+    assert.doesNotMatch(await page.locator('#regDraftBar').innerText(), /A-SECRET-CASE/);
+    await page.locator('#fPresenter').fill('B types');
+    await page.locator('#fPresenter').blur();
+    await page.waitForTimeout(900);
+    assert.equal(await page.evaluate(()=>regDrafts().length), 0, "Nothing of A lands in B's drafts");
+    await context.close();
+  });
+
+  // ---------- v3 Phase-53：拆分案例 ----------
+  await test('Managers split ticked part numbers into a new Pending case; both cases link to each other (v3 Phase-53)', async()=>{
+    let posted;
+    const split = {...bbCases()[1], id:'C-B2', followUps:[], actionStatus:null};
+    const {page, context} = await fixture({user:'manager', api:async(route,path)=>{
+      if(path!=='/api/cases/C-B2/split') return false;
+      posted = route.request().postDataJSON();
+      const orig = {...split, partNumbers:null, partNumber:'R004F937', splitInto:[{swatId:'B/2026/00135-2', caseId:'C-B3', count:1, when:'Dec 20'}]};
+      const made = {...split, id:'C-B3', swatId:'B/2026/00135-2', caseNumber:6, meetingDecision:'PENDING', region:'NA', partNumbers:null, partNumber:'R004G206',
+        splitFrom:{swatId:'B/2026/00135', caseId:'C-B2', week:'2026-KW43', when:'Dec 20'}};
+      await route.fulfill({json:{case:made, original:orig, snapshot:{cases:[bbCases()[0], orig, made]}}});
+      return true;
+    }});
+    await page.evaluate(({cases})=>applySnapshot({cases:cases.map(c=>mkCase(c))}), {cases:[bbCases()[0], split]});
+    await page.evaluate(()=>goToDetail('B/2026/00135'));
+    await page.locator('#splitCaseBtn').click();
+    const panel = page.locator('#splitPanel');
+    assert.match(await panel.innerText(), /new case B\/2026\/00135-2 in the same meeting week \(2026-KW43\), Pending/);
+    assert.match(await panel.locator('label[for="splitPeak"]').innerText(), /\(USD\)/, 'Amounts in the case currency');
+    assert.equal(await page.locator('#splitKeepLife').inputValue(), '7838054');
+    // 什么都没勾就点：一次列全
+    await page.locator('#splitRegion input[value="EU"]').uncheck();
+    await page.locator('#splitRegion input[value="NA"]').uncheck();
+    await page.locator('#splitConfirm').click();
+    const err = await panel.locator('.block-warning').innerText();
+    assert.match(err, /Tick the part numbers/); assert.match(err, /Select at least one Region/); assert.match(err, /of the part numbers you move/);
+    assert.equal(posted, undefined);
+    // 勾 NA 那一个，填新案例金额：原案例的跟着减
+    await panel.locator('[data-split-pn="1"]').check();
+    await page.locator('#splitRegion input[value="NA"]').check();
+    await page.locator('#splitPeak').fill('281849');
+    await page.locator('#splitLife').fill('1838054');
+    assert.deepEqual([await page.locator('#splitKeepPeak').inputValue(), await page.locator('#splitKeepLife').inputValue()], ['1000000','6000000']);
+    await page.locator('#splitKeepLife').fill('5999999');   // 自己改过就不再跟着变
+    await page.locator('#splitLife').fill('1838055');
+    assert.equal(await page.locator('#splitKeepLife').inputValue(), '5999999');
+    await page.locator('#splitConfirm').click();
+    await page.waitForFunction(()=>!document.getElementById('splitPanel'));
+    assert.deepEqual(posted, {partIndexes:[1], expectedPartNumbers:['R004F937','R004G206'], region:['NA'], peakYearSpend:281849, lifetimeSpend:1838055, remainingPeakYearSpend:1000000, remainingLifetimeSpend:5999999});
+    assert.match(await page.locator('.submit-banner').first().innerText(), /Split: 1 part number moved to B\/2026\/00135-2 \(Pending, 2026-KW43\)/);
+    assert.equal(await page.locator('#splitCaseBtn').count(), 0, 'One part number left: nothing more to split');
+    assert.match((await page.locator('.split-meta').textContent()).replace(/\s+/g,' '), /1 part number split into B\/2026\/00135-2/);
+    await page.locator('[data-goto-case="B/2026/00135-2"]').click();
+    assert.match((await page.locator('.split-meta').textContent()).replace(/\s+/g,' '), /Split from B\/2026\/00135 \(2026-KW43\)/);
+    await page.locator('[data-goto-case="B/2026/00135"]').click();
+    assert.equal(await page.evaluate(()=>state.selectedSwatId), 'B/2026/00135');
+    await context.close();
+  });
+
+  await test('Split is for Managers on the latest record of a multi-part case (v3 Phase-53)', async()=>{
+    for(const [user, idx, want] of [['user', 1, 0], ['manager', 0, 0], ['manager', 1, 1]]){
+      const {page, context} = await fixture({user});
+      await page.evaluate(({cases})=>applySnapshot({cases:cases.map(c=>mkCase(c))}), {cases:bbCases()});
+      await page.evaluate(i=>{ goToDetail('B/2026/00135'); state.selectedEntryIndex = i; render(); }, idx);
+      assert.equal(await page.locator('#splitCaseBtn').count(), want, JSON.stringify({user, idx}));
+      await context.close();
+    }
+  });
+
   console.log(`${passed} frontend regression checks passed.`);
 }finally{
   await browser.close();

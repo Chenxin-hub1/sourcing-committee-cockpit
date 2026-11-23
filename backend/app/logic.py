@@ -559,8 +559,26 @@ def closing_evidence(case: dict) -> list[dict]:
 
 
 def has_final_files(case: dict) -> bool:
-    """v3 Phase-50：案例上传过结案文件（finalDocFiles），或关闭待办的反馈带了附件。"""
-    return bool(case.get("finalDocFiles")) or bool(closing_evidence(case))
+    """v3 Phase-50：案例上传过结案文件（finalDocFiles），或关闭待办的反馈带了附件。
+    v3 Phase-52：没关的待办已转到这个案例后来的一次登场（followUpsMoved）——结案在那一次，这一次不再要求最终文件。"""
+    return bool(case.get("finalDocFiles")) or bool(closing_evidence(case)) or follow_ups_moved_on(case)
+
+
+def has_final_files_for_edit(case: dict, follow_ups: list[dict]) -> bool:
+    """编辑保存时的规则 2：结案文件与关闭待办的反馈附件看库里的案例（编辑请求里的待办不带反馈记录），
+    Phase-52 的豁免按这次要存的待办判断（新加的待办不在豁免之内）。"""
+    return (bool(case.get("finalDocFiles")) or bool(closing_evidence(case))
+            or follow_ups_moved_on({**case, "followUps": follow_ups}))
+
+
+def follow_ups_moved_on(case: dict) -> bool:
+    """v3 Phase-52：这次登场没关的待办已转走、剩下的都是转走那一刻已关闭的（keptTaskIds）。
+    之后在这次登场上新加的待办不在豁免之内，关完照样要最终文件。"""
+    moved = case.get("followUpsMoved") or []
+    if not moved:
+        return False
+    kept = {i for m in moved for i in m.get("keptTaskIds") or []}
+    return all(t.get("id") in kept for t in case.get("followUps") or [])
 
 
 def has_final_doc(case: dict, link: str = "") -> bool:
@@ -812,7 +830,7 @@ def move_case_to_week(case: dict, day: date, cases: list[dict]) -> bool:
 def _settle_task(task: dict, previous: dict, today: str) -> None:
     """保存一条待办时的收尾：服务端记录沿用库里的，按截止日重判 Open / Overdue，重算分类。"""
     # 浏览器可能携带过期快照；投递记录、每日去重标记、反馈与关闭记录（v3 Phase-14）以当前数据库为准。
-    for key in ("lastReminder", "lastAutoReminderDate", "feedback", "closure"):
+    for key in ("lastReminder", "lastAutoReminderDate", "feedback", "closure", "carriedFrom"):  # carriedFrom：v3 Phase-52
         task.pop(key, None)
         if key in previous:
             task[key] = deepcopy(previous[key])
@@ -968,6 +986,144 @@ def apply_commodity_edit(c: dict, b: dict) -> None:
 # ============================= 登记：确认 / 退回 / 删除 =============================
 
 
+def appearance_key(c: dict) -> tuple[int, int, int]:
+    """同一案例各次登场的先后：年份、周、案例号（与页面 historyFor 的排序一致）。"""
+    return (case_year(c) or 0, int(c.get("weekNum") or 0), int(c.get("caseNumber") or 0))
+
+
+def latest_appearance(case: dict, cases: list[dict]) -> bool:
+    """这条记录是不是这个 SWAT 号最近的一次登场（排序同页面；完全并列时取存储顺序里后面那条，同页面）。"""
+    same = sorted((c for c in cases if c.get("swatId") == case.get("swatId")), key=appearance_key)
+    return bool(same) and same[-1] is case
+
+
+def next_split_id(swat: str, cases: list[dict], submissions: list[dict]) -> str:
+    """v3 Phase-53：拆出来的案例编号 = 原号加后缀（用户 2026-11-23 定）：B/2026/00135 → B/2026/00135-2，已占用就 -3…"""
+    taken = {c.get("swatId") for c in cases} | {s.get("caseId") for s in submissions} | {s.get("approvedSwatId") for s in submissions}
+    n = 2
+    while f"{swat}-{n}" in taken:
+        n += 1
+    return f"{swat}-{n}"
+
+
+def split_problems(case: dict, cases: list[dict], b: dict) -> list[str]:
+    """拆分前的检查，一次列全（文案同前端）。"""
+    out: list[str] = []
+    rows = case.get("partNumbers") or []
+    idx = b.get("partIndexes") or []
+    expected = b.get("expectedPartNumbers")
+    if expected is not None and expected != [r.get("partNumber", "") for r in rows]:
+        # 打开面板后别人拆过 / 改过零件行：按位置勾的已经对不上了
+        return ["This case has changed since you opened Split case — reload the page and try again."]
+    if len(rows) < 2:
+        out.append("Only a case with two or more part numbers can be split.")
+    elif not idx or len(set(idx)) != len(idx) or any(i < 0 or i >= len(rows) for i in idx):
+        out.append("Tick the part numbers to move to the new case.")
+    elif len(idx) == len(rows):
+        out.append("Leave at least one part number on this case — tick only the ones to move.")
+    if not latest_appearance(case, cases):
+        out.append("Only the latest meeting record of a case can be split.")
+    if not (b.get("region") or "").strip():
+        out.append("Select at least one Region for the new case.")
+    if not (b.get("peakYearSpend") or 0) > 0 or not (b.get("lifetimeSpend") or 0) > 0:
+        out.append("Enter the Peak Year Spend and Lifetime Spend of the part numbers you move.")
+    if not (b.get("remainingPeakYearSpend") or 0) > 0 or not (b.get("remainingLifetimeSpend") or 0) > 0:
+        out.append("Enter the Peak Year Spend and Lifetime Spend that stay with this case.")
+    return out
+
+
+def _set_rows_and_spend(record: dict, rows: list[dict], peak: int, life: int) -> None:
+    """拆分后一边的零件行与 bundle 金额：金额按案例原币（有汇率的用 *Entered），沿用案例自己的汇率折算欧元。"""
+    fx = record.get("fx")
+    summary = bundle_summary(rows)
+    record.update({
+        "partNumber": rows[0].get("partNumber", ""), "partDescription": rows[0].get("partDescription", ""),
+        "partNumbers": rows if len(rows) > 1 else None,
+        "project": summary["project"], "sourcingType": summary["sourcingType"],
+        "recommendedSupplier": summary["recommendedSupplier"],
+        "peakYearSpend": to_eur(peak, fx_of(fx)), "lifetimeSpend": to_eur(life, fx_of(fx)),
+    })
+    if fx:
+        record["peakYearSpendEntered"], record["lifetimeSpendEntered"] = peak, life
+    if len(rows) == 1 and rows[0].get("sourcingId"):
+        record["sourcingId"] = rows[0]["sourcingId"]  # bundle 拆到只剩一行：行上的 SWAT 号放到顶层，演示文件匹配照样认得
+    sync_row_commercial(record, rows)
+
+
+def split_case(case: dict, cases: list[dict], submissions: list[dict], b: dict) -> dict:
+    """v3 Phase-53：把勾选的零件号拆成同一周的一个新案例（领导 2026-11-23：8 个零件里 EU 的先批，NA 的 2 个留 Pending）。
+
+    新案例复制登记信息，决议 Pending，地区按这次选的；待办、演示文件、结案文件都留在原案例（文件不复制，免得删一边丢另一边）。
+    两边各自的金额由经理填写；Decision Level 按各自的 Lifetime Spend 重算（原案例金额没变时保留原级别）。
+    两边互相记下拆分关系。调用方先跑 split_problems。返回新案例（原案例就地修改）。"""
+    rows = case["partNumbers"]
+    idx = set(b["partIndexes"])
+    moved = [deepcopy(r) for i, r in enumerate(rows) if i in idx]
+    keep = [r for i, r in enumerate(rows) if i not in idx]
+    now = na_now()
+    week = week_label(case)
+    year = case_year(case)
+    same_week = [int(c.get("caseNumber") or 0) for c in cases
+                 if int(c.get("weekNum") or 0) == int(case.get("weekNum") or 0) and case_year(c) == year]
+    new = deepcopy(case)
+    for key in ("followUps", "files", "finalDocFiles", "followUpsMoved", "splitInto", "source", "lastReminder",
+                "decisionText", "sourcingId"):  # decisionText：Excel 原决议文字，不属于新的 Pending 案例
+        new.pop(key, None)
+    new.update({
+        "id": next_case_row_id(cases), "swatId": next_split_id(case["swatId"], cases, submissions),
+        "caseNumber": (max(same_week) + 1) if same_week else 1,
+        "region": b["region"], "meetingDecision": "PENDING", "caseStatus": "Open", "actionStatus": None,
+        "followUps": [], "files": [], "finalDocLink": "", "createdDate": fmt_submitted_at(now),
+        "committeeDiscussion": f"Split from {case['swatId']} ({week}): {len(moved)} part number"
+                               f"{'' if len(moved) == 1 else 's'} moved to this case for a further update and decision.",
+        "closure": {"status": "Open", "closureDate": "—", "closureComment": "Awaiting committee review.", "closureEvidence": "—"},
+        "splitFrom": {"swatId": case["swatId"], "caseId": case["id"], "week": week, "when": fmt_when(now)},
+    })
+    _set_rows_and_spend(new, moved, int(b["peakYearSpend"]), int(b["lifetimeSpend"]))
+    new["decisionLevel"] = decision_level_for(new["lifetimeSpend"])
+    level = edit_decision_level(case, {"lifetimeSpend": int(b["remainingLifetimeSpend"])}, admin_choice=False)
+    _set_rows_and_spend(case, keep, int(b["remainingPeakYearSpend"]), int(b["remainingLifetimeSpend"]))
+    case["decisionLevel"] = level
+    return new
+
+
+def link_split(case: dict, new: dict) -> None:
+    """原案例记下拆到了哪（新案例落库、拿到最终行号之后再调）。"""
+    count = len(new.get("partNumbers") or [None])
+    case.setdefault("splitInto", []).append(
+        {"swatId": new["swatId"], "caseId": new["id"], "count": count, "when": new["splitFrom"]["when"]})
+
+
+def carry_open_follow_ups(case: dict, cases: list[dict]) -> list[dict]:
+    """v3 Phase-52：同一 SWAT 号再次登记（comeback / Bring back to review）确认后，之前各次登场里还没关的待办
+    转到这一次继续跟踪（领导 2026-11-23："keep the follow up actions, not lost"）。已关闭的留在原来那次。
+    待办原样搬过去（编号、反馈、提醒记录都不变），记下来自哪一周；原来那次记下转走了几条、转到哪一周。
+    返回被改动的旧登场记录（调用方负责落库）。"""
+    changed: list[dict] = []
+    to_week = week_label(case)
+    for prev in cases:
+        # 只从更早的登场转（同号又登记了更早一周的，不把后面那次的待办拉回来）
+        if prev is case or prev.get("swatId") != case.get("swatId") or appearance_key(prev) >= appearance_key(case):
+            continue
+        keep = [t for t in prev.get("followUps") or [] if t.get("status") == "Closed"]
+        move = [t for t in prev.get("followUps") or [] if t.get("status") != "Closed"]
+        if not move:
+            continue
+        from_week = week_label(prev)
+        for t in move:
+            t["carriedFrom"] = {"caseId": prev["id"], "week": from_week}
+        case.setdefault("followUps", []).extend(move)
+        prev["followUps"] = keep
+        prev.setdefault("followUpsMoved", []).append(
+            {"toCaseId": case["id"], "week": to_week, "count": len(move), "when": fmt_when(na_now()),
+             "keptTaskIds": [t.get("id") for t in keep]})
+        prev["actionStatus"] = rollup_action_status(keep)
+        changed.append(prev)
+    if case.get("followUps"):
+        case["actionStatus"] = rollup_action_status(case["followUps"])
+    return changed
+
+
 def confirm_submission(sub: dict, cases: list[dict]) -> dict:
     """确认登记：提交置 Confirmed，建一条 PENDING 案例登场记录。"""
     sub["status"] = "Registration Confirmed"
@@ -1009,12 +1165,15 @@ def confirm_submission(sub: dict, cases: list[dict]) -> dict:
     return case
 
 
-def is_case_submitter(case: dict, submissions: list[dict], email: str) -> bool:
+def is_case_submitter(case: dict, submissions: list[dict], email: str, cases: list[dict] | None = None) -> bool:
     """v3 Phase-31：这个案例是不是这个人登记的。
 
     现查已确认的登记单（同一 SWAT 号、案例创建时间 = 登记提交时间），不在案例上另存提交人（公司不允许多一份个人信息）。
     Excel 导入的案例没有登记单，永远不是。"""
     email = (email or "").strip().lower()
+    origin = next((c for c in cases or [] if c.get("id") == (case.get("splitFrom") or {}).get("caseId")), None)
+    if origin is not None:  # v3 Phase-53：拆出来的案例沿用原案例的登记单
+        return is_case_submitter(origin, submissions, email, cases)
     return bool(email) and any(
         s.get("status") == "Registration Confirmed" and s.get("approvedSwatId") == case.get("swatId")
         and s.get("submittedAt") == case.get("createdDate") and (s.get("submitterEmail") or "").strip().lower() == email

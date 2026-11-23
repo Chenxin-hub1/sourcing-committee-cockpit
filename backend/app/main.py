@@ -57,6 +57,7 @@ from .schemas import (
     RegistrationSettingsIn,
     RejectIn,
     ReminderSettingsIn,
+    SplitIn,
     SubmissionIn,
     TaskDueDateIn,
     TaskEditIn,
@@ -608,9 +609,15 @@ async def confirm_registration(sub_id: str) -> dict:
         if sub["status"] != "Waiting for Registration Confirmation":
             raise HTTPException(422, f"{sub_id} is already processed ({sub['status']}).")
         new_case = logic.confirm_submission(sub, state["cases"])
-        state["cases"].append(new_case)
         await service.upsert_submission(session, sub)
-        await service.insert_cases(session, [new_case])
+        await service.insert_cases(session, [new_case])  # 先落库拿到最终行号，转待办时记下的是真实的那条
+        # v3 Phase-52：同号已有更早的登场（确认这一刻再看，不按提交时的 existingSwatId），没关的待办转到这一次
+        carried = logic.carry_open_follow_ups(new_case, state["cases"])
+        state["cases"].append(new_case)
+        if carried:
+            await service.upsert_case(session, new_case)
+        for prev in carried:
+            await service.upsert_case(session, prev)
         await session.commit()
     # 网络等待期间其他用户可能删除案例；只回填通知字段，并返回最新快照。
     sub, snap = await _notify_submitter(sub, approved=True)
@@ -649,7 +656,15 @@ async def save_case(row_id: str, b: CaseEditIn, user: Manager) -> dict:
             task.get("id") for other in state["cases"] if other["id"] != row_id
             for task in other.get("followUps") or []
         }
-        if any(task.get("id") in other_task_ids for task in edit["followUps"]):
+        clash = next((task.get("id") for task in edit["followUps"] if task.get("id") in other_task_ids), None)
+        if clash:
+            # v3 Phase-52：这页打开后案例又上会了，待办已转到新的一次 —— 说清楚，让人刷新
+            moved_to = next((o for o in state["cases"] if o["swatId"] == case["swatId"] and o["id"] != row_id
+                             and any(t.get("id") == clash and (t.get("carriedFrom") or {}).get("caseId") == row_id
+                                     for t in o.get("followUps") or [])), None)
+            if moved_to is not None:
+                raise HTTPException(422, f"Follow-up task {clash} has moved to the {logic.week_label(moved_to)} meeting record "
+                                         "of this case (it came back for review) — reload the page and edit it there.")
             raise HTTPException(422, "Follow-up task IDs must be unique across cases.")
         # v3 Phase-19：改周只给 Sourcing admin（同一周内的日期视为没改）
         new_day = date.fromisoformat(b.meetingDate) if b.meetingDate else None
@@ -662,7 +677,7 @@ async def save_case(row_id: str, b: CaseEditIn, user: Manager) -> dict:
         # v3 Phase-19：全部问题一次返回；案例上已有演示文件即满足"演示文稿"规则
         # v3 Phase-50：案例上已有结案文件（或关闭待办的反馈附件）即满足"最终文件"规则
         problems = logic.case_edit_problems(edit, imported=excel_import.is_imported(case), has_files=bool(case.get("files")),
-                                            has_final_files=logic.has_final_files(case))
+                                            has_final_files=logic.has_final_files_for_edit(case, edit["followUps"]))
         if commodity_problem := logic.commodity_problem(case, edit["commodity"]):
             problems.append(commodity_problem)
         # 只有请求真的带了商务字段才覆盖（model_fields_set），旧客户端 / 只改决议的保存不动它们
@@ -692,12 +707,12 @@ async def save_case(row_id: str, b: CaseEditIn, user: Manager) -> dict:
         return {"ok": True, "case": case, "snapshot": service.snapshot(state)}
 
 
-def _may_edit_comments(case: dict, submissions: list[dict], user: dict | None) -> bool:
+def _may_edit_comments(case: dict, submissions: list[dict], user: dict | None, cases: list[dict] | None = None) -> bool:
     """v3 Phase-31：NPI 经理及以上，或登记这个案例的本人（现查登记单，见 logic.is_case_submitter）。"""
     if not user or user.get("mustChangePassword"):
         return False
     return (accounts.RANK.get(user.get("role", "user"), 0) >= accounts.RANK["npi_manager"]
-            or logic.is_case_submitter(case, submissions, user["email"]))
+            or logic.is_case_submitter(case, submissions, user["email"], cases))
 
 
 @app.get("/api/cases/{row_id}/comments/access")
@@ -708,7 +723,7 @@ async def case_comments_access(row_id: str, user: CurrentUser) -> dict:
     case = next((c for c in state["cases"] if c["id"] == row_id), None)
     if case is None:
         raise HTTPException(404, f"Case row {row_id} not found.")
-    return {"canEdit": _may_edit_comments(case, state["submissions"], user)}
+    return {"canEdit": _may_edit_comments(case, state["submissions"], user, state["cases"])}
 
 
 @app.put("/api/cases/{row_id}/comments")
@@ -719,7 +734,7 @@ async def save_case_comments(row_id: str, b: CaseCommentsIn, user: LoggedIn) -> 
         case = next((c for c in state["cases"] if c["id"] == row_id), None)
         if case is None:
             raise HTTPException(404, f"Case row {row_id} not found.")
-        if not _may_edit_comments(case, state["submissions"], user):
+        if not _may_edit_comments(case, state["submissions"], user, state["cases"]):
             raise HTTPException(403, "Only the person who registered this case, a Manager or the Sourcing admin can edit its comments.")
         case["submitterComments"] = b.comments
         case["submitterCommentsEdited"] = {"when": logic.fmt_when(logic.na_now()), "by": user["name"]}
@@ -815,8 +830,11 @@ async def send_reminder(b: ManualReminderIn) -> dict:
                   "channel": last["channel"], "message": last["message"]}
     await delivery.deliver_entry(pseudo)  # 网络外发在锁外，不阻塞其他写入
     async with _write_lock, SessionLocal() as session:
+        # 外发期间待办可能随案例再次上会转到了新的一次登场：按待办编号找它现在所在的那条
+        now_state = await service.load_state(session)
+        holder = next((c for c in now_state["cases"] if any(t.get("id") == b.taskId for t in c.get("followUps") or [])), case)
         await service.set_task_last_delivery(
-            session, case["id"], b.taskId, pseudo.get("delivery") or {}, expected_reminder_id=reminder_id,
+            session, holder["id"], b.taskId, pseudo.get("delivery") or {}, expected_reminder_id=reminder_id,
         )
         await session.commit()
         state = await service.load_state(session)
@@ -1011,6 +1029,28 @@ async def delete_case_file(row_id: str, file_id: str) -> dict:
         snap = service.snapshot(state)
     await files.remove(record)
     return {"ok": True, "case": case, "snapshot": snap}
+
+
+@app.post("/api/cases/{row_id}/split", dependencies=[Depends(require_manager)])
+async def split_case(row_id: str, b: SplitIn) -> dict:
+    """v3 Phase-53：把勾选的零件号拆成同一周的新案例（编号原号加后缀，Pending）。"""
+    async with SessionLocal() as session, _write_lock:
+        state = await service.load_state(session)
+        case = next((c for c in state["cases"] if c["id"] == row_id), None)
+        if case is None:
+            raise HTTPException(404, "Case not found.")
+        body = b.model_dump()
+        problems = logic.split_problems(case, state["cases"], body)
+        if problems:
+            raise HTTPException(422, "\n".join(problems))
+        new_case = logic.split_case(case, state["cases"], state["submissions"], body)
+        await service.insert_cases(session, [new_case])  # 先落库拿到最终行号
+        logic.link_split(case, new_case)
+        state["cases"].append(new_case)
+        await service.upsert_case(session, case)
+        await session.commit()
+        snap = service.snapshot(state)
+    return {"ok": True, "case": new_case, "original": case, "snapshot": snap}
 
 
 @app.post("/api/cases/{row_id}/final-files")
@@ -1403,6 +1443,13 @@ async def delete_case(swat_id: str) -> dict:
         # v3 Phase-21：所在周剩下的案例补成连续号，导出不再出现跳号
         for c in logic.renumber_weeks(state["cases"], weeks):
             await service.upsert_case(session, c)
+        # v3 Phase-53：拆出来的案例删了，原案例上指向它的拆分记录一起去掉（编号以后可能被新的拆分重用）
+        for c in state["cases"]:
+            if any(x.get("swatId") == swat_id for x in c.get("splitInto") or []):
+                c["splitInto"] = [x for x in c["splitInto"] if x.get("swatId") != swat_id] or None
+                if c["splitInto"] is None:
+                    c.pop("splitInto")
+                await service.upsert_case(session, c)
         for s in state["submissions"]:
             if s.get("approvedSwatId") == swat_id:
                 await service.upsert_submission(session, s)

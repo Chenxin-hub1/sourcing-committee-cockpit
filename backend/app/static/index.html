@@ -517,6 +517,29 @@
   .mysub-row:last-child{border-bottom:none;}
   .mysub-reason{color:var(--red);font-size:11.5px;margin-top:2px;}
 
+  /* v3 Phase-53：拆分案例 */
+  .split-panel{padding:18px 20px;margin-bottom:16px;border-color:var(--accent);}
+  .split-panel h3{margin:0 0 6px;font-size:14px;}
+  .split-panel .hint{font-size:12.5px;color:var(--ink-soft);margin:0 0 12px;}
+  .split-table td:first-child,.split-table th:first-child{width:52px;text-align:center;}
+  .split-meta{margin-top:4px;}
+  /* v3 Phase-52：Bring back —— 待办从哪一周转来 / 转到了哪一周 */
+  .carried-tag{background:var(--accent-tint);color:var(--accent-dark);}
+  .moved-note{font-size:12.5px;color:var(--ink-soft);background:#F3F7FC;border:1px solid var(--border);border-radius:6px;padding:8px 12px;margin-bottom:10px;}
+  /* v3 Phase-51：登记草稿（本机浏览器） */
+  #regDraftBar:empty{display:none;}
+  #regDraftBar{display:flex;flex-direction:column;gap:10px;margin:0 0 16px;}
+  .reg-draft-offer,.reg-draft-note{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;padding:10px 12px;border-radius:6px;font-size:12.5px;}
+  .reg-draft-offer{background:var(--amber-tint);border:1px solid #EAD3A0;color:var(--ink);}
+  .reg-draft-note{background:#F3F7FC;border:1px solid var(--border);color:var(--ink-soft);}
+  .reg-draft-btns{display:flex;gap:8px;flex-shrink:0;}
+  .reg-draft-btns button{padding:5px 12px;font-size:12px;}
+  .reg-drafts{border:1px dashed var(--border);border-radius:8px;padding:8px 12px;background:#FAFAFB;}
+  .reg-drafts-head{font-size:12px;font-weight:600;color:var(--ink-soft);padding:2px 0 6px;display:flex;align-items:center;gap:4px;}
+  .reg-draft-row{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;padding:8px 0;border-top:1px solid var(--border);font-size:12.5px;}
+  .reg-draft-row > div{min-width:0;overflow-wrap:anywhere;}
+  .reg-draft-row .meta{display:block;color:var(--ink-faint);font-size:11.5px;margin-top:2px;}
+
   .appr-card{padding:16px 18px;margin-bottom:14px;}
   .appr-top{display:flex;justify-content:space-between;align-items:flex-start;gap:10px;flex-wrap:wrap;margin-bottom:10px;}
   .appr-top .who{font-size:12px;color:var(--ink-faint);}
@@ -1253,6 +1276,12 @@ const state = {
   followupRegion:'',  // v3 Phase-48：按所属案例的 Region 筛选
   followupDue:'',     // v3 Phase-49：'' | 'none' | 'past' | 'week' | 'next' | 'd7' | 'd14'（见 DUE_FILTERS）
   dueEditId:null,     // v3 Phase-49：正在 Due 格子里改截止日的待办
+  regOffer:null,         // v3 Phase-51：提交页上方询问要不要恢复的那份暂存
+  splitOpenId:null,      // v3 Phase-53：正在拆分的案例记录（详情页的拆分面板）
+  splitError:'',
+  regPendingRestore:null,// v3 Phase-51：下一次画出提交页时要填回的草稿 / 暂存
+  regDraftId:'',         // v3 Phase-51：表单当前对应的草稿（再点 Save draft 覆盖它）
+  regNotice:'',          // v3 Phase-51：填回草稿后的提示（附件要重新附上等）
   followupStatus:'active', // 'active' (Open + Overdue) | 'Open' | 'Overdue' | 'Closed' | 'all'
   followupYear:'',
   presentationLibrary:null, // 服务器演示文件库（案例页下拉框，经理及以上）
@@ -1333,6 +1362,11 @@ let ALLOWED_EMAIL_DOMAINS = ['zf.com','zf-lifetec.com'];
 const ROLE_OPTIONS = [['user','User'],['npi_manager','Manager'],['admin','Sourcing admin']];  // v3 Phase-15：显示名 "Manager"（内部代号不变）
 // 当前账号 → 页面权限。临时密码还没改时一律按普通用户显示（服务端也会拒绝）
 function setCurrentUser(u){
+  if(((state.user && state.user.email) || '') !== ((u && u.email) || '')){
+    // v3 Phase-51：换了账号（或退出）——上一个账号的恢复询问、待填回的内容不能留给下一个人。
+    // 草稿关联与提示属于屏幕上那份表单（登录过期时表单还在），重画空白表单时自然清掉
+    state.regOffer = null; state.regPendingRestore = null;
+  }
   state.user = u || null;
   const role = (state.user && !state.user.mustChangePassword) ? state.user.role : '';
   state.isAdmin = role==='npi_manager' || role==='admin';
@@ -1495,6 +1529,226 @@ const FILE_EXTENSIONS = ['.ppt','.pptx','.pdf','.xls','.xlsx','.xlsm','.doc','.d
 const FILE_MAX_BYTES = 100*1024*1024;
 const FILE_MAX_COUNT = 10;
 let SUBMIT_FILES = [];  // 提交页排队中的文件（File 对象），提交成功后逐个上传
+
+/* ---------- 登记草稿（v3 Phase-51） ----------
+   只存在本机浏览器（localStorage），不经过服务器（用户 2026-11-23："存储在服务器上一般是不允许的"）。
+   两样东西：drafts = 点 Save draft 存下的多份草稿；autosave = 离开页面 / 关标签页时自动暂存的一份，回来时问要不要恢复。
+   按账号分开存：键里是邮箱的散列，不写明文邮箱。附件不存（只记文件名，恢复时提示重新附上）。60 天没再存过的自动清掉。 */
+const REG_DRAFT_MAX = 20, REG_DRAFT_DAYS = 60;
+// 恢复时按这个顺序填：前面的选择会改后面的选项（Late exception → 会议日期选项；Family Case → Alignment；CCB 同理）
+const REG_DRAFT_FIELDS = ['fPresenter','fExistingSwat','fBundlePeak','fBundleLife','fFamily','fClusterIn','fParentPF','fPartFamilyCode',
+  'fLateException','fMeetingDate','fLateReason','fDiscussionIn','fToolingPayment','qFRA','qBPG','qBelowCQA','fCqaJustification',
+  'qStrategic','qLTA','fFotWeeks','fPpapWeeks','fAmoTotal','fAmoPcs','qUSMCA','fAnnualCapa','fLifetimeCapa',
+  'qFamily','qFamilyAligned','qECM','qCCB'];
+let regFormBaseline = null;  // 刚打开时空白表单的样子：和它一样就算"没填过"；null = 这一刻不要暂存（刚提交 / 刚放弃）
+let regFormOwner = '';       // 表单是谁的：退出登录时重画页面，暂存仍记在原账号下
+function regDraftKey(kind, email){
+  let h = 0x811c9dc5;  // FNV-1a：只为把邮箱换成不可读的短键
+  for(const ch of String(email||'').toLowerCase()){ h ^= ch.codePointAt(0); h = Math.imul(h, 0x01000193) >>> 0; }
+  return `sc_reg_${kind}_v1:${h.toString(16)}`;
+}
+const regMe = ()=> (state.user && state.user.email) || '';
+// 表单上的按钮（Save / Open / Delete / Discard）按表单主人存取：登录过期后表单仍在屏幕上，不能存到空账号名下
+const regOwner = ()=> regFormOwner || regMe();
+function regStoreGet(kind, email=regMe()){ try{ return JSON.parse(localStorage.getItem(regDraftKey(kind, email))||'null'); }catch(e){ return null; } }
+// 返回 true = 存上了；无痕窗口禁用存储或存满时返回 false
+function regStoreSet(kind, value, email=regMe()){
+  try{
+    const key = regDraftKey(kind, email);
+    if(value===null || (Array.isArray(value) && !value.length)) localStorage.removeItem(key);  // 空列表也不留键
+    else localStorage.setItem(key, JSON.stringify(value));
+    return true;
+  }catch(e){ return false; }
+}
+const regFresh = d => !!(d && d.savedAt && Date.now() - Date.parse(d.savedAt) < REG_DRAFT_DAYS*86400000);
+function regDrafts(email=regMe()){
+  const all = regStoreGet('drafts', email), list = Array.isArray(all) ? all : [];
+  const fresh = list.filter(regFresh);
+  if(fresh.length!==list.length) regStoreSet('drafts', fresh, email);
+  return fresh.sort((a,b)=> b.savedAt.localeCompare(a.savedAt));
+}
+function regAutosave(){
+  const a = regStoreGet('autosave');
+  if(a && !regFresh(a)){ regStoreSet('autosave', null); return null; }
+  return a && a.data ? a : null;
+}
+const regWhen = iso => new Date(iso).toLocaleString('en-US',{month:'short',day:'numeric',hour:'numeric',minute:'2-digit'});
+// 表单当前内容（零件表按原样文字，读不准的数也照存，恢复后照样标红）
+function regFormSnapshot(){
+  if(!document.getElementById('submitCaseBtn')) return null;
+  const fields = {};
+  REG_DRAFT_FIELDS.forEach(id=>{ const el = document.getElementById(id); if(el) fields[id] = el.type==='checkbox' ? el.checked : el.value; });
+  const grid = document.querySelector('[data-pn-grid="submit"]');
+  return {currency: submitCurrency(), regions: checkedRegions('fRegionIn'), fields,
+    pnRows: grid ? pnGridDomRows(grid) : [], files: SUBMIT_FILES.map(f=>f.name)};
+}
+const regSame = (a, b)=> !!a && !!b && JSON.stringify({...a, files:0})===JSON.stringify({...b, files:0});  // 附件不算内容
+function regTitle(s){
+  const pn = (s.pnRows||[]).find(r=>String(r.partDescription||r.partNumber||'').trim()) || {};
+  return `${String(s.fields.fExistingSwat||'').trim() || 'No case #'} · ${String(pn.partDescription||pn.partNumber||'').trim() || 'no part number yet'}`;
+}
+// 一份没被理会的暂存，在被新内容覆盖之前收进 My drafts（宁可多一份，也不丢）
+function regKeepAsDraft(a, email=regMe()){  // 返回 false = 存不进去（存储满 / 被禁用），调用方不能就此丢掉那份暂存
+  const drafts = regDrafts(email);
+  if(drafts.some(d=>regSame(d.data, a.data))) return true;  // 一模一样的已经在了，不重复存
+  drafts.push({id:'D'+Date.now().toString(36)+Math.random().toString(36).slice(2,7), savedAt:a.savedAt, title:regTitle(a.data), data:a.data});
+  return regStoreSet('drafts', drafts, email);
+}
+// 暂存当前表单：边填边存（防关标签页）、重画页面前存（换页）。和空白表单一样、或和打开的草稿一样，就不留暂存
+function regCaptureAutosave(){
+  const snap = regFormSnapshot(), owner = regFormOwner;
+  if(!snap || !regFormBaseline || !owner) return;
+  const blank = regSame(snap, regFormBaseline);
+  if(state.regOffer && !blank){
+    if(!regKeepAsDraft(state.regOffer, owner)){ toast('⚠ This browser could not store your earlier entries as a draft (storage full or disabled) — Restore or Discard them first.'); return; }
+    state.regOffer = null;
+    toast('Your earlier unsaved entries were kept under My drafts.');
+    refreshRegDraftBar();
+  }
+  if(state.regOffer) return;  // 还在问要不要恢复：别动那份暂存
+  const open = state.regDraftId && regDrafts(owner).find(d=>d.id===state.regDraftId);
+  if(blank || (open && regSame(snap, open.data))) regStoreSet('autosave', null, owner);
+  else regStoreSet('autosave', {savedAt:new Date().toISOString(), draftId:state.regDraftId||'', data:snap}, owner);
+}
+function regDraftBarHtml(owner=regMe()){
+  const drafts = regDrafts(owner), offer = state.regOffer;
+  let html = '';
+  if(state.regNotice) html += `<div class="reg-draft-note" id="regDraftNotice"><span>${state.regNotice}</span><button type="button" class="link-btn" id="regNoticeClose">Dismiss</button></div>`;
+  if(offer) html += `<div class="reg-draft-offer" id="regDraftOffer"><span>You have entries from <b>${esc(regWhen(offer.savedAt))}</b> that were not submitted or saved as a draft (${esc(regTitle(offer.data))}). Restore them?</span>
+      <span class="reg-draft-btns"><button type="button" class="btn-primary" id="regOfferRestore">Restore</button><button type="button" class="btn-secondary" id="regOfferDiscard">Discard</button></span></div>`;
+  if(drafts.length) html += `<div class="reg-drafts" id="regDrafts">
+      <div class="reg-drafts-head">My drafts (${drafts.length})${infoTip(`Saved in this browser on this computer only — not sent to the server, and nobody else can see them. Clearing the browser data deletes them; a draft not saved again for ${REG_DRAFT_DAYS} days is removed. Attached files are not kept. A draft is deleted once it is submitted.`)}</div>
+      ${drafts.map(d=>`<div class="reg-draft-row" data-reg-draft="${escapeAttr(d.id)}">
+        <div><b>${esc(d.title)}</b>${d.id===state.regDraftId?' <span class="cat-tag">open</span>':''}<span class="meta">Saved ${esc(regWhen(d.savedAt))}</span></div>
+        <span class="reg-draft-btns"><button type="button" class="btn-secondary" data-reg-open="${escapeAttr(d.id)}">Open</button><button type="button" class="btn-secondary" data-reg-delete="${escapeAttr(d.id)}">Delete</button></span>
+      </div>`).join('')}</div>`;
+  return html;
+}
+function refreshRegDraftBar(){
+  const bar = document.getElementById('regDraftBar');
+  if(!bar) return;
+  bar.innerHTML = regDraftBarHtml(regOwner());
+  wireRegDraftBar();
+}
+// 把一份草稿填回表单：按用户操作同样触发 input / change，金额汇总、级别、提示与红格都跟着更新。返回已不在下拉框里的选项
+function applyRegSnapshot(s){
+  const fire = (el, type)=> el.dispatchEvent(new Event(type, {bubbles:true}));
+  const cur = document.getElementById('fCurrency');
+  if(cur && s.currency){ cur.value = s.currency; if(cur.value!==s.currency) cur.value = 'EUR'; fire(cur, 'change'); }
+  const box = document.getElementById('partNumbersContainer');
+  if(box){ box.innerHTML = pnGridHtml('submit', s.pnRows||[], submitCurrency()); wirePnGrid(box.querySelector('[data-pn-grid="submit"]')); }
+  document.querySelectorAll('#fRegionIn input').forEach(el=>{ el.checked = (s.regions||[]).includes(el.value); });
+  const lost = [];
+  REG_DRAFT_FIELDS.forEach(id=>{
+    const el = document.getElementById(id), v = (s.fields||{})[id];
+    if(!el || v===undefined) return;
+    if(el.type==='checkbox'){ el.checked = !!v; fire(el, 'change'); return; }
+    el.value = v;
+    if(el.tagName==='SELECT' && el.value!==String(v)){ el.selectedIndex = 0; if(v) lost.push(id); }
+    fire(el, el.tagName==='SELECT' ? 'change' : 'input');
+  });
+  return lost;
+}
+function regRestoredNote(r, lost){
+  const bb = r.bringBack;
+  const parts = [bb
+    ? `<b>Brought back from ${esc(bb.swatId)}</b> (${esc(bb.week)}, ${esc(bb.decision)}) — everything from that registration is filled in. Update what changed (e.g. the price or the supplier), check the meeting date and attach the presentation files, then submit. Open follow-up actions move to the new meeting once the registration is confirmed.`
+    : `${r.restored ? 'Unsaved entries restored' : 'Draft opened'} — from ${esc(regWhen(r.savedAt))}.`];  // restored = 自动暂存的那份
+  if(lost.includes('fMeetingDate')) parts.push('The meeting date you picked is no longer available — choose a new one.');
+  if(lost.some(id=>id!=='fMeetingDate')) parts.push('Some choices are no longer in their list — check them again.');
+  if((r.data.files||[]).length) parts.push(`Attach the presentation files again before submitting: ${esc(r.data.files.join(', '))}.`);
+  return parts.join(' ');
+}
+// 换成另一份内容前，确认没有丢掉还没存的输入
+function regConfirmReplace(){
+  const snap = regFormSnapshot();
+  if(SUBMIT_FILES.length) return confirm(`Replace what you have entered on this page? The attached file${SUBMIT_FILES.length===1?'':'s'} (${SUBMIT_FILES.map(f=>f.name).join(', ')}) will be removed from the form.`);
+  if(!snap || !regFormBaseline || regSame(snap, regFormBaseline)) return true;
+  const open = state.regDraftId && regDrafts(regOwner()).find(d=>d.id===state.regDraftId);
+  if(open && regSame(snap, open.data)) return true;
+  return confirm('Replace what you have entered on this page? Your current entries have not been saved as a draft.');
+}
+function regLoad(entry){
+  const owner = regOwner();
+  if(state.regOffer && !regKeepAsDraft(state.regOffer, owner)){  // 打开别的草稿时，没理会的暂存先收进 My drafts
+    toast('⚠ This browser could not store your earlier entries as a draft — Restore or Discard them first.'); return;
+  }
+  state.regOffer = null;
+  regStoreSet('autosave', null, owner);
+  SUBMIT_FILES = [];  // 排队的附件属于被换掉的那份内容（草稿里只记文件名，提示重新附上）
+  state.regPendingRestore = entry;
+  regFormBaseline = null;  // 放弃当前表单，重画前不暂存
+  render();
+}
+function wireRegDraftBar(){
+  const close = document.getElementById('regNoticeClose');
+  if(close) close.onclick = ()=>{ state.regNotice = ''; refreshRegDraftBar(); };
+  const restore = document.getElementById('regOfferRestore');
+  if(restore) restore.onclick = ()=>{ const a = state.regOffer; if(a && regConfirmReplace()){ state.regOffer = null; regLoad({draftId:a.draftId||'', savedAt:a.savedAt, data:a.data, restored:true}); } };
+  const discard = document.getElementById('regOfferDiscard');
+  if(discard) discard.onclick = ()=>{ state.regOffer = null; regStoreSet('autosave', null, regOwner()); refreshRegDraftBar(); };
+  document.querySelectorAll('[data-reg-open]').forEach(b=>{ b.onclick = ()=>{
+    const d = regDrafts(regOwner()).find(x=>x.id===b.dataset.regOpen);
+    if(d && regConfirmReplace()) regLoad({draftId:d.id, savedAt:d.savedAt, data:d.data});
+  }; });
+  document.querySelectorAll('[data-reg-delete]').forEach(b=>{ b.onclick = ()=>{
+    const owner = regOwner(), drafts = regDrafts(owner), d = drafts.find(x=>x.id===b.dataset.regDelete);
+    if(!d || !confirm(`Delete the draft "${d.title}"? This cannot be undone.`)) return;
+    regStoreSet('drafts', drafts.filter(x=>x.id!==d.id), owner);
+    if(state.regDraftId===d.id) state.regDraftId = '';
+    refreshRegDraftBar();
+  }; });
+}
+function regSaveDraft(){
+  const snap = regFormSnapshot();
+  if(!snap) return;
+  if(regSame(snap, regFormBaseline)){ toast('Nothing to save yet — fill in part of the form first.'); return; }
+  regCaptureAutosave();  // 先把没理会的旧暂存收进 My drafts
+  const owner = regOwner(), drafts = regDrafts(owner), now = new Date().toISOString();
+  let d = drafts.find(x=>x.id===state.regDraftId);
+  if(!d){
+    if(drafts.length>=REG_DRAFT_MAX){ toast(`⚠ You already have ${REG_DRAFT_MAX} drafts — delete one under My drafts first.`); return; }
+    d = {id:'D'+Date.now().toString(36)+Math.random().toString(36).slice(2,7)};
+    drafts.push(d);
+  }
+  Object.assign(d, {savedAt:now, title:regTitle(snap), data:snap});
+  if(!regStoreSet('drafts', drafts, owner)){ toast('⚠ Could not save the draft — this browser does not allow saving here (private window, or the storage is full).'); return; }
+  state.regDraftId = d.id;
+  regStoreSet('autosave', null, owner);
+  refreshRegDraftBar();
+  toast(`✓ Draft saved (${regWhen(now)}) in this browser. Open it again under My drafts at the top of this form.${snap.files.length ? ' Attached files are not kept in a draft.' : ''}`);
+}
+// 每次画出提交页：记下空白表单、按需填回草稿、边填边暂存
+function wireRegDrafts(){
+  const btn = document.getElementById('submitCaseBtn');
+  if(!btn) return;
+  regFormOwner = regMe();
+  regFormBaseline = regFormSnapshot();
+  const r = state.regPendingRestore;
+  if(r){
+    state.regPendingRestore = null;
+    const lost = applyRegSnapshot(r.data);
+    state.regDraftId = r.draftId && regDrafts(regFormOwner).some(d=>d.id===r.draftId) ? r.draftId : '';
+    state.regNotice = regRestoredNote(r, lost);
+    state.formDirty = true;  // 已有内容：别让后台刷新把表单重画掉
+    refreshRegDraftBar();
+  }
+  wireRegDraftBar();
+  const card = btn.closest('.form-card');
+  let timer = null;
+  const later = ()=>{ clearTimeout(timer); timer = setTimeout(()=>{ if(card.isConnected) regCaptureAutosave(); }, 800); };
+  ['input','change','paste','click','focusout'].forEach(t=>card.addEventListener(t, later));
+  const save = document.getElementById('saveDraftBtn');
+  if(save) save.onclick = regSaveDraft;
+}
+// 提交成功：这份草稿和暂存都删掉；表单还在页面上时，重画前也不再暂存刚提交的内容
+function regAfterSubmit(draftId, owner, sent){
+  // 这份草稿，以及提交期间被收进 My drafts 的同样内容，都删掉
+  regStoreSet('drafts', regDrafts(owner).filter(d=>d.id!==draftId && !(sent && regSame(d.data, sent))), owner);
+  regStoreSet('autosave', null, owner);
+  if(state.regDraftId===draftId) state.regDraftId = '';
+  state.regNotice = '';
+}
 function fileSizeText(n){ n = Number(n)||0; return n>=1048576 ? (n/1048576).toFixed(1)+' MB' : Math.max(1, Math.round(n/1024))+' KB'; }
 function fileProblem(file){
   const dot = file.name.lastIndexOf('.');
@@ -1738,7 +1992,17 @@ function closingEvidence(c){
     return id ? (t.feedback||[]).filter(f=>f.id===id).flatMap(f=>f.files||[]) : [];
   });
 }
-function hasFinalFiles(c){ return !!((c.finalDocFiles||[]).length || closingEvidence(c).length); }
+// v3 Phase-52：没关的待办已转到后来的一次登场、剩下的都是那一刻已关闭的（keptTaskIds），结案在新的一次，这一次不再要求最终文件。
+// 之后在这次登场上新加的待办不在豁免之内（同服务端 logic.follow_ups_moved_on）
+function followUpsMovedOn(c){
+  const moved = c.followUpsMoved || [];
+  if(!moved.length) return false;
+  const kept = new Set(moved.flatMap(m=>m.keptTaskIds||[]));
+  return (c.followUps||[]).every(t=>kept.has(t.id));
+}
+function hasFinalFiles(c){ return !!((c.finalDocFiles||[]).length || closingEvidence(c).length || followUpsMovedOn(c)); }
+// 编辑页的规则 2：文件与反馈附件看案例本身，豁免按正在编辑的待办（同服务端 has_final_files_for_edit）
+function hasFinalFilesForEdit(c, tasks){ return !!((c.finalDocFiles||[]).length || closingEvidence(c).length || followUpsMovedOn({...c, followUps:tasks})); }
 function hasFinalDoc(c, link){ return !!((link||'').trim() || (c.finalDocLink||'').trim() || hasFinalFiles(c)); }
 // 详情页 "Final PPT / Supporting Document" 格：链接、结案文件、关闭待办的反馈附件
 function finalDocViewHtml(c){
@@ -1894,7 +2158,7 @@ function caseTasksTableHtml(c){
   const rows = c.followUps.map(t=>{
     const open = state.taskOpenIds.has(t.id), tid = escapeAttr(t.id);
     return `<tr class="task-row${open?' open':''}" data-task-expand="${tid}">
-        <td class="task-main"><div class="task-title">${esc(t.task)}</div><div class="task-chips">${taskCategories(t).map(x=>`<span class="cat-tag">${esc(x)}</span>`).join('')}${taskFeedbackChip(t)}</div></td>
+        <td class="task-main"><div class="task-title">${esc(t.task)}</div><div class="task-chips">${taskCategories(t).map(x=>`<span class="cat-tag">${esc(x)}</span>`).join('')}${t.carriedFrom ? `<span class="cat-tag carried-tag" title="Moved here from the ${escapeAttr(t.carriedFrom.week)} meeting when the case came back for review">from ${esc(t.carriedFrom.week)}</span>` : ''}${taskFeedbackChip(t)}</div></td>
         <td class="task-owner">${esc(ownerLabel(t)||'—')}${t.ownerFunction ? `<span class="fn-sub">${esc(t.ownerFunction)}</span>` : ''}</td>
         <td class="task-due${t.status==='Overdue'?' due-overdue':''}">${dueCellHtml(t)}</td>
         <td class="task-status">${actionCell(t.status)}</td>
@@ -2286,6 +2550,8 @@ function caseAttachmentCount(swat){
 }
 function goToView(view){
   const changed = state.view!==view;
+  // v3 Phase-51：已经在填表时再点 Submit，别把表单重画成「要不要恢复」
+  if(!changed && view==='submit' && document.getElementById('submitCaseBtn')){ window.scrollTo(0,0); return; }
   state.view=view; state.dashFilter=null; state.pendingDeleteId=null; state.feedbackOpenId=null; state.decisionOpenId=null; state.commentsEditId=null;
   try{ history.replaceState(null,'',location.pathname+location.search); }catch(e){}
   render();
@@ -3547,6 +3813,11 @@ function renderSubmit(){
       </div>
     `).join('')}
   </div>`;
+  if(me && !state.regPendingRestore){
+    // 新画出的空白表单：问要不要恢复上次没提交的暂存（v3 Phase-51）
+    state.regDraftId = ''; state.regNotice = '';
+    state.regOffer = regAutosave();
+  }
   if(!me) return `
   <div class="pagehead">
     <h1>Submit a Sourcing Case</h1>${infoTip(`Fill in the case directly — no Excel needed. It's routed to the SBS Procurement approver, who confirms or returns it for correction.`)}
@@ -3570,6 +3841,7 @@ function renderSubmit(){
 
   <div class="card form-card">
     <h2>New Case Registration${infoTip(`Fields match what used to live in the weekly Excel. Once submitted, you'll be notified by email once it's reviewed.`)}</h2>
+    <div id="regDraftBar">${regDraftBarHtml()}</div>
     <div class="form-grid">
       <div class="form-field"><label>Your Name</label><input id="fSubmitter" value="${escapeAttr(me.name)}" readonly/></div>
       <div class="form-field"><label>Your Email${fieldTip(`Taken from your account — the approver's reply goes to this address.`)}</label><input id="fSubmitterEmail" value="${escapeAttr(me.email)}" readonly/></div>
@@ -3681,7 +3953,8 @@ function renderSubmit(){
     </div>
     <div class="form-actions">
       <button class="btn-primary" id="submitCaseBtn">Submit for Registration</button>
-      <span class="action-note">Goes to the SBS Procurement approver — you'll get an email with the result.</span>
+      <button class="btn-secondary" id="saveDraftBtn" type="button">Save draft</button>
+      <span class="action-note">Goes to the SBS Procurement approver — you'll get an email with the result. Not finished? Save a draft (kept in this browser) and continue later.</span>
     </div>
     <div class="submit-banner" id="submitBanner"></div>
   </div>
@@ -3887,10 +4160,171 @@ function caseCommentsCardHtml(c){
         ${body}
       </div>`;
 }
+/* ---------- v3 Phase-53：拆分案例 ----------
+   领导 2026-11-23：8 个零件号里 EU 的 6 个先批、NA 的 2 个留 Pending 等更新再决定。经理在最新一次登场上勾选零件号，
+   拆成同一周的新案例（编号原号加后缀，用户定），Pending；两边的金额由经理填（按案例原币），待办和文件留在原案例。 */
+function nextSplitId(swat){
+  const taken = new Set([...ALL_CASES.map(c=>c.swatId), ...SUBMISSIONS.flatMap(s=>[s.caseId, s.approvedSwatId])]);
+  let n = 2;
+  while(taken.has(`${swat}-${n}`)) n++;
+  return `${swat}-${n}`;
+}
+const splitCur = c => isConverted(c) ? c.fx.currency : spendCurrency(c);  // 同编辑页：外币登记的按原币
+const splitAmount = (c, k) => Number(c.fx ? (c[k+'Entered'] ?? c[k]) : c[k]) || 0;
+function splitInfoHtml(c){
+  const link = swat => historyFor(swat).length ? `<button type="button" class="link-btn" data-goto-case="${escapeAttr(swat)}">${esc(swat)}</button>` : `<b class="mono">${esc(swat)}</b>`;
+  const parts = [];
+  if(c.splitFrom) parts.push(`Split from ${link(c.splitFrom.swatId)} (${esc(c.splitFrom.week)})`);
+  (c.splitInto||[]).forEach(x=>parts.push(`${x.count} part number${x.count===1?'':'s'} split into ${link(x.swatId)}`));
+  return parts.length ? `<div class="meta split-meta">⑂ ${parts.join(' · ')}</div>` : '';
+}
+function splitPanelHtml(c){
+  const cur = splitCur(c), newId = nextSplitId(c.swatId);
+  const peak = splitAmount(c, 'peakYearSpend'), life = splitAmount(c, 'lifetimeSpend');
+  const money = (id, label, value, total) => `<div class="form-field"><label for="${id}">${label} (${esc(cur)}) *</label><input class="edit-input" id="${id}" type="number" min="0" step="1" value="${value}"${total!==undefined ? ` data-total="${total}"` : ''}/></div>`;
+  return `<div class="card split-panel" id="splitPanel">
+    <h3>Split part numbers into a new case</h3>
+    <p class="hint">Tick the part numbers that need their own decision. They move to a new case <b class="mono">${esc(newId)}</b> in the same meeting week (${esc(caseWeekLabel(c))}), Pending, with the same registration details. Follow-up actions and files stay on this case.</p>
+    <div class="table-scroll"><table class="data-table split-table">
+      <thead><tr><th>Move</th><th>Part Number</th><th>Part Description</th><th>Project</th><th>Recommended Supplier</th></tr></thead>
+      <tbody>${c.partNumbers.map((r,i)=>`<tr><td><input type="checkbox" data-split-pn="${i}" aria-label="Move ${escapeAttr(r.partNumber)}"/></td><td class="mono">${esc(r.partNumber)}</td><td>${esc(r.partDescription)}</td><td>${esc(r.project||c.project)}</td><td>${esc(r.recommendedSupplier||c.recommendedSupplier)}</td></tr>`).join('')}</tbody>
+    </table></div>
+    <div class="form-grid" style="margin-top:12px;">
+      <div class="form-field span2"><label>Region of the new case *</label>${regionChecks('splitRegion', c.region)}</div>
+      ${money('splitPeak', 'New case — Peak Year Spend', '')}
+      ${money('splitLife', 'New case — Lifetime Spend', '')}
+      ${money('splitKeepPeak', 'This case keeps — Peak Year Spend', peak, peak)}
+      ${money('splitKeepLife', 'This case keeps — Lifetime Spend', life, life)}
+    </div>
+    <div class="fx-hint">This case's amounts fill in as its current total minus the new case's; change them if the split is not a plain subtraction. The Decision Level of both is set from their Lifetime Spend.</div>
+    ${state.splitError ? `<div class="block-warning" style="display:block;margin-top:12px;">${problemListHtml(state.splitError.split('\n'), 'before splitting')}</div>` : ''}
+    <div class="form-actions">
+      <button class="btn-primary" id="splitConfirm" data-split-case="${escapeAttr(c.id)}">Split into ${esc(newId)}</button>
+      <button class="btn-secondary" id="splitCancel">Cancel</button>
+    </div>
+  </div>`;
+}
+function splitProblems(c, b){
+  const out = [];
+  if(!b.partIndexes.length) out.push('Tick the part numbers to move to the new case.');
+  else if(b.partIndexes.length===c.partNumbers.length) out.push('Leave at least one part number on this case — tick only the ones to move.');
+  if(!b.region.length) out.push('Select at least one Region for the new case.');
+  if(!(b.peakYearSpend>0) || !(b.lifetimeSpend>0)) out.push('Enter the Peak Year Spend and Lifetime Spend of the part numbers you move.');
+  if(!(b.remainingPeakYearSpend>0) || !(b.remainingLifetimeSpend>0)) out.push('Enter the Peak Year Spend and Lifetime Spend that stay with this case.');
+  return out;
+}
+function wireSplitPanel(){
+  const btn = document.getElementById('splitCaseBtn');
+  if(btn) btn.onclick = ()=>{ const hist = historyFor(state.selectedSwatId); state.splitOpenId = hist[Math.min(state.selectedEntryIndex, hist.length-1)].id; state.splitError = ''; render(); };
+  const panel = document.getElementById('splitPanel');
+  if(!panel) return;
+  const num = id => { const v = document.getElementById(id).value.trim(); return v==='' ? null : Math.round(Number(v)); };
+  // 原案例的金额 = 合计 − 新案例的，经理自己改过就不再跟着变
+  [['splitPeak','splitKeepPeak'],['splitLife','splitKeepLife']].forEach(([from, to])=>{
+    const src = document.getElementById(from), dst = document.getElementById(to);
+    dst.oninput = ()=>{ dst.dataset.touched = '1'; };
+    src.oninput = ()=>{ if(!dst.dataset.touched) dst.value = Math.max(0, Number(dst.dataset.total) - (Number(src.value)||0)); };
+  });
+  document.getElementById('splitCancel').onclick = ()=>{ state.splitOpenId = null; state.splitError = ''; render(); };
+  const go = document.getElementById('splitConfirm');
+  go.onclick = async ()=>{
+    const c = ALL_CASES.find(x=>x.id===go.dataset.splitCase);
+    if(!c || go.disabled) return;
+    const b = {partIndexes: [...panel.querySelectorAll('[data-split-pn]:checked')].map(el=>Number(el.dataset.splitPn)),
+      expectedPartNumbers: c.partNumbers.map(r=>r.partNumber||''),  // 服务端核对：打开面板后零件行没被别人改过
+      region: checkedRegions('splitRegion'), peakYearSpend: num('splitPeak'), lifetimeSpend: num('splitLife'),
+      remainingPeakYearSpend: num('splitKeepPeak'), remainingLifetimeSpend: num('splitKeepLife')};
+    const problems = splitProblems(c, b);
+    const showErr = msg => {
+      state.splitError = msg;
+      let box = panel.querySelector('.block-warning');
+      if(!box){ box = document.createElement('div'); box.className = 'block-warning'; box.style.cssText = 'display:block;margin-top:12px;'; panel.querySelector('.form-actions').before(box); }
+      box.innerHTML = problemListHtml(msg.split('\n'), 'before splitting');
+    };
+    if(problems.length){ showErr(problems.join('\n')); return; }
+    go.disabled = true;
+    try{
+      const resp = await API.post('/api/cases/'+encodeURIComponent(c.id)+'/split', b);
+      applySnapshot(resp.snapshot);
+      state.splitOpenId = null; state.splitError = '';
+      state.flash = `Split: ${b.partIndexes.length} part number${b.partIndexes.length===1?'':'s'} moved to ${resp.case.swatId} (Pending, ${caseWeekLabel(resp.case)}).`;
+      render();
+      window.scrollTo(0,0);
+    }catch(err){ go.disabled = false; showErr(String(err.detail||err.message)); }
+  };
+}
+/* ---------- v3 Phase-52：Bring back to review ----------
+   领导 2026-11-23：上过会的案例重新登记，不用重填全部登记信息，只改价格或供应商；待办保留。
+   按钮在最新一次登场上（上过会的：有决议，或会议日期已过），所有登录用户可点（提交后照常要 Manager 确认）。
+   点了把这次登场的登记信息填进提交页（与草稿同一格式），演示文件不带（用户定：重新附）。 */
+function canBringBack(c){
+  return c.meetingDecision!=='PENDING' || (!!c.meetingDateISO && c.meetingDateISO < todayISO());
+}
+function bringBackButtonHtml(c, latest){
+  if(!latest || !state.user || state.user.mustChangePassword || !canBringBack(c)) return '';
+  const waiting = SUBMISSIONS.some(s=>s.caseId===c.swatId && s.status==='Waiting for Registration Confirmation');
+  return waiting
+    ? `<button class="btn-secondary" id="bringBackBtn" disabled title="A registration for this case is already waiting for confirmation">↩ Bring back to review</button>`
+    : `<button class="btn-secondary" id="bringBackBtn" data-bring-back="${escapeAttr(c.id)}" title="Register this case again for a committee meeting, starting from this registration">↩ Bring back to review</button>`;
+}
+function caseToRegSnapshot(c){
+  const s = caseRegistration(c) || {};
+  const str = v => v===null || v===undefined ? '' : String(v);
+  const conv = isConverted(c);
+  const amount = (o, k) => str(conv ? (o[k+'Entered'] ?? o[k]) : o[k]);  // 外币登记的按原币填回（同编辑页）
+  const rows = (c.partNumbers && c.partNumbers.length ? c.partNumbers : [c]).map(r=>{
+    const row = {_ok:{}};
+    PN_GRID_COLUMNS.forEach(col=>{
+      row[col.key] = col.kind==='money' ? amount(r, col.key) : str(r[col.key] ?? (ROW_FILL_FROM_CASE.includes(col.key) ? c[col.key] : ''));
+      // 存下来的数是系统自己写的规范写法（"1.234"），不是要人确认的歧义输入（同编辑页的原值）
+      if((col.kind==='money' || col.kind==='int') && row[col.key]!=='') row._ok[col.key] = row[col.key];
+    });
+    return row;
+  });
+  const screening = k => (s[k] && s[k]!=='—') ? s[k] : '';
+  const fields = {
+    fPresenter: c.presenter || (state.user ? state.user.name : ''), fExistingSwat: c.swatId,
+    fBundlePeak: amount(c, 'peakYearSpend'), fBundleLife: amount(c, 'lifetimeSpend'),
+    fFamily: str(c.family), fClusterIn: str(c.cluster), fParentPF: str(c.parentPF), fPartFamilyCode: str(c.partFamilyCode),
+    fDiscussionIn: str(c.submitterComments),
+    fToolingPayment: str(c.toolingPayment), qFRA: str(c.fraAvailable), qBPG: str(c.bpgAvailable), qBelowCQA: str(c.belowCQA),
+    fCqaJustification: str(c.cqaJustification), qStrategic: str(c.strategicSupplier), qLTA: str(c.ltaAvailable),
+    fFotWeeks: str(c.fotLeadTimeWeeks), fPpapWeeks: str(c.ppapLeadTimeWeeks), fAmoTotal: amount(c, 'amortizationTotal'),
+    fAmoPcs: str(c.amortizationPcs), qUSMCA: str(c.usmcaEligible), fAnnualCapa: str(c.annualCapacity), fLifetimeCapa: str(c.lifetimeCapacity),
+    qFamily: screening('isFamilyCase'), qFamilyAligned: screening('familyAligned'), qECM: screening('involvesECM'), qCCB: screening('ccbApproved'),
+  };
+  return {currency: conv ? c.fx.currency : spendCurrency(c), regions: regionList(c), fields, pnRows: rows, files: []};
+}
+const ROW_FILL_FROM_CASE = ['project','sourcingType','recommendedSupplier'];  // 老记录的零件行没有这几项时用案例级的
+function bringBackToReview(c){
+  // 提交页上还没提交的暂存先收进 My drafts，不被这次预填顶掉
+  const a = regAutosave();
+  if(a){
+    if(!regKeepAsDraft(a)){ toast('⚠ This browser could not store your unsaved registration entries as a draft — open the Submit page and Restore or Discard them first.'); return; }
+    regStoreSet('autosave', null); toast('Your earlier unsaved registration entries were kept under My drafts.');
+  }
+  state.regOffer = null;   // 之前看过的询问不能跟着出现在预填的表单上
+  SUBMIT_FILES = [];
+  state.regPendingRestore = {data: caseToRegSnapshot(c), savedAt: new Date().toISOString(),
+    bringBack: {swatId: c.swatId, week: caseWeekLabel(c), decision: c.meetingDecision}};
+  goToView('submit');
+  window.scrollTo(0,0);
+}
+// 旧的一次登场：没关的待办已转到后来那次
+function movedFollowUpsHtml(c, hist){
+  return (c.followUpsMoved||[]).map(m=>{
+    const pos = hist.findIndex(x=>x.id===m.toCaseId);
+    return `<div class="moved-note">↪ ${m.count} open follow-up action${m.count===1?'':'s'} moved to the <b>${esc(m.week)}</b> meeting when the case came back for review${pos>=0 ? ` — <button type="button" class="link-btn" data-view-entry="${pos}">view ${esc(m.week)}</button>` : ''}.</div>`;
+  }).join('');
+}
 // v3 Phase-38：案例详情显示登记时的筛查答案 —— 现查这条登场记录的登记单（规则同服务端 logic.is_case_submitter：
 // 同一 SWAT 号、案例创建时间 = 提交时间），不在案例上另存一份
 function caseRegistration(c){
-  return SUBMISSIONS.find(s=>s.status==='Registration Confirmed' && s.approvedSwatId===c.swatId && s.submittedAt===c.createdDate) || null;
+  const own = SUBMISSIONS.find(s=>s.status==='Registration Confirmed' && s.approvedSwatId===c.swatId && s.submittedAt===c.createdDate);
+  if(own) return own;
+  // v3 Phase-53：拆出来的案例沿用原案例的登记单（筛查答案、Bring back 预填）
+  const origin = c.splitFrom && ALL_CASES.find(x=>x.id===c.splitFrom.caseId);
+  return origin && origin!==c ? caseRegistration(origin) : null;
 }
 function screeningInfoItems(c){
   const s = caseRegistration(c);
@@ -3936,6 +4370,7 @@ function renderDetail(){
       <div class="meta">
         <span class="mono">${caseWeekLabel(c)} · ${esc(caseDateLabel(c))} · Case #${c.caseNumber} · ${esc(c.decisionLevel)}</span>
       </div>
+      ${splitInfoHtml(c)}
       ${(editing && state.isSysAdmin) ? `<div class="week-move" style="margin-top:8px;">
         <label for="editMeetingDate" style="font-size:12px;color:var(--ink-soft);font-weight:600;">Committee week (Sourcing admin)</label>
         <input type="date" class="edit-input" id="editMeetingDate" value="${escapeAttr(b.meetingDate||'')}"/>
@@ -3945,13 +4380,17 @@ function renderDetail(){
     <div style="display:flex;align-items:center;gap:10px;">
       ${editing ? `<span class="badge pending">Editing (Admin)</span>` : `
         <div class="decision-pill" style="background:${decBg};color:${decColor};">${esc(c.meetingDecision)}</div>
+        ${bringBackButtonHtml(c, idx===hist.length-1)}
         ${state.isAdmin ? `<button class="btn-secondary" id="editCaseBtn">✎ Edit Case</button>` : ''}
+        ${(state.isAdmin && idx===hist.length-1 && (c.partNumbers||[]).length>1 && state.splitOpenId!==c.id) ? `<button class="btn-secondary" id="splitCaseBtn" title="Move some of the part numbers to a separate case (e.g. the NA ones that stay Pending)">Split case</button>` : ''}
         ${state.isAdmin ? (state.pendingDeleteId===c.swatId
             ? `<span class="confirm-inline">${(n=>`Delete this case${n ? ` and its ${n} attached file${n===1?'':'s'}` : ''}?`)(caseAttachmentCount(c.swatId))} <button class="btn-danger-sm" data-delete-confirm="${escapeAttr(c.swatId)}">Yes, delete</button><button class="btn-secondary" style="padding:4px 9px;font-size:11px;" data-delete-cancel="1">No</button></span>`
             : `<button class="btn-danger-sm" data-delete-ask="${escapeAttr(c.swatId)}">Delete Case</button>`) : ''}
       `}
     </div>
   </div>
+
+  ${(!editing && state.splitOpenId===c.id) ? splitPanelHtml(c) : ''}
 
   <div class="status-row">
     ${editing ? `
@@ -4022,7 +4461,7 @@ function renderDetail(){
               .map(o=>`<option value="${o}" ${b.decisionLevel===o?'selected':''}>${o||'—'}</option>`).join('')}</select>
             <div class="fx-hint" id="editLevelHint">${esc(editLevelHintText(c, b.lifetimeSpend, b.decisionLevel))}</div></div>
           <div class="form-field span2">
-            <label>Final PPT / Supporting Document Link ${closingTasksClosesCase(b.meetingDecision) && rollupActionStatus(b.followUps)==='Closed' && !hasFinalFiles(c)?'*':''}${fieldTip('Required once every follow-up action is Closed (that closes the case): paste the SharePoint / OneDrive link, or attach the file below (PowerPoint, PDF, Excel, Word or Outlook email .msg / .eml — e.g. the meeting minutes or the email confirming the closure).')}</label>
+            <label>Final PPT / Supporting Document Link ${closingTasksClosesCase(b.meetingDecision) && rollupActionStatus(b.followUps)==='Closed' && !hasFinalFilesForEdit(c, b.followUps)?'*':''}${fieldTip('Required once every follow-up action is Closed (that closes the case): paste the SharePoint / OneDrive link, or attach the file below (PowerPoint, PDF, Excel, Word or Outlook email .msg / .eml — e.g. the meeting minutes or the email confirming the closure).')}</label>
             ${ef('editFinalDocLink', b.finalDocLink||'')}
             <div class="final-files">
               ${filesListHtml(c.finalDocFiles, true, 'data-final-remove')}
@@ -4141,7 +4580,8 @@ function renderDetail(){
             <button class="btn-secondary" id="cancelEditBtn">Cancel</button>
           </div>
         ` : `
-          ${(!c.followUps || c.followUps.length===0) ? `<div style="color:var(--ink-faint);font-size:12.5px;">${c.meetingDecision==='PENDING' ? 'Pending for Sourcing Committee Review — no follow-up actions yet.' : 'No follow-up tasks.'}</div>` : caseTasksTableHtml(c)}
+          ${movedFollowUpsHtml(c, hist)}
+          ${(!c.followUps || c.followUps.length===0) ? ((c.followUpsMoved||[]).length ? '' : `<div style="color:var(--ink-faint);font-size:12.5px;">${c.meetingDecision==='PENDING' ? 'Pending for Sourcing Committee Review — no follow-up actions yet.' : 'No follow-up tasks.'}</div>`) : caseTasksTableHtml(c)}
         `}
       </div>
     </div>
@@ -4176,12 +4616,15 @@ function infoItem(k,v){ return `<div class="info-item"><div class="k">${k}</div>
 /* ============================= MASTER RENDER ============================= */
 let renderedView = null;
 function render(){
+  regCaptureAutosave();  // v3 Phase-51：换页 / 重画前，把提交页上没提交的内容暂存在本机浏览器
+  if(state.view!=='submit') state.regNotice = '';
   state.formDirty = false;
   // 汇率 / 截止卡的编辑状态只在提交页有效：离开提交页再回来是只读（v3 Phase-44）
   if(state.view!=='submit'){ state.fxEditOpen = false; state.regEditOpen = false; }
   if(state.view==='detail' && !historyFor(state.selectedSwatId).length) state.view='database';
   if(state.view==='accounts' && !state.isSysAdmin) state.view='home';
   if(state.view!=='detail'){
+    state.splitOpenId = null;
     state.detailEditMode = false;
     state.editBuffer = null;
     state.commentsEditId = null;
@@ -4224,6 +4667,7 @@ function goToDetail(swatId){
   state.detailEditMode = false;
   state.editBuffer = null;
   state.commentsEditId = null;
+  state.splitOpenId = null;
   render();
   window.scrollTo(0,0);
 }
@@ -4233,7 +4677,7 @@ function clearCaseHash(){
   }
 }
 function canRefresh(){
-  return !state.detailEditMode && !state.remindOpenId && !state.followupEditId && !state.dueEditId && !state.commentsEditId && !state.pendingDeleteId && !state.adminLoginOpen && !state.feedbackOpenId && !state.decisionOpenId
+  return !state.detailEditMode && !state.splitOpenId && !state.remindOpenId && !state.followupEditId && !state.dueEditId && !state.commentsEditId && !state.pendingDeleteId && !state.adminLoginOpen && !state.feedbackOpenId && !state.decisionOpenId
     && !state.formDirty && !state.uploading && !API.pendingWrites && state.view!=='submit'
     && !document.querySelector('.reject-box.show')
     && !document.activeElement?.matches('input, textarea, select');
@@ -4682,8 +5126,15 @@ function wireEvents(){
   const back = document.getElementById('backToDb');
   if(back) back.onclick = ()=>{ state.view='database'; render(); window.scrollTo(0,0); };
   document.querySelectorAll('.tl-item').forEach(el=>{
-    el.onclick = ()=>{ state.selectedEntryIndex = Number(el.dataset.idx); state.detailEditMode=false; state.editBuffer=null; state.commentsEditId=null; render(); };
+    el.onclick = ()=>{ state.selectedEntryIndex = Number(el.dataset.idx); state.splitOpenId=null; state.detailEditMode=false; state.editBuffer=null; state.commentsEditId=null; render(); };
   });
+  document.querySelectorAll('[data-view-entry]').forEach(el=>{  // v3 Phase-52：跳到待办转去的那次登场
+    el.onclick = ()=>{ state.selectedEntryIndex = Number(el.dataset.viewEntry); state.splitOpenId=null; state.detailEditMode=false; state.editBuffer=null; state.commentsEditId=null; render(); };
+  });
+  wireSplitPanel();  // v3 Phase-53
+  document.querySelectorAll('[data-goto-case]').forEach(el=>{ el.onclick = ()=> goToDetail(el.dataset.gotoCase); });
+  const bringBackBtn = document.querySelector('[data-bring-back]');
+  if(bringBackBtn) bringBackBtn.onclick = ()=>{ const c = ALL_CASES.find(x=>x.id===bringBackBtn.dataset.bringBack); if(c) bringBackToReview(c); };
   const editCaseBtn = document.getElementById('editCaseBtn');
   if(editCaseBtn) editCaseBtn.onclick = ()=>{
     const hist = historyFor(state.selectedSwatId);
@@ -4886,7 +5337,7 @@ function wireEvents(){
     b.followUps.forEach((t,i)=>{ if(t.status!=='Closed' && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(t.notifyEmail||'')) problems.push(`Follow-up task ${i+1}: enter a valid "Send reminder to" email, so the reminder reaches someone.`); });
     // Rule 2: closing the case (every follow-up action closed) requires the Final PPT / Supporting Document —
     // v3 Phase-50：链接或上传的文件（含关闭待办的反馈附件）都行
-    if(closingTasksClosesCase(b.meetingDecision) && rollupActionStatus(b.followUps)==='Closed' && !b.finalDocLink && !hasFinalFiles(c)) problems.push('All follow-up actions are now Closed, which closes the case — enter the Final PPT / Supporting Document Link or attach the file first.');
+    if(closingTasksClosesCase(b.meetingDecision) && rollupActionStatus(b.followUps)==='Closed' && !b.finalDocLink && !hasFinalFilesForEdit(c, b.followUps)) problems.push('All follow-up actions are now Closed, which closes the case — enter the Final PPT / Supporting Document Link or attach the file first.');
     if(b.finalDocLink && !isUrl(b.finalDocLink)) problems.push('The Final PPT / Supporting Document Link must be a full URL (starting with http:// or https://).');
     if(problems.length){ state.editError = problems.join('\n'); render(); return; }
     if(!state.isSysAdmin) delete b.meetingDate;  // 改周只给 Sourcing admin（服务端同样强制）
@@ -4952,8 +5403,8 @@ function wireEvents(){
       if(el){ el.textContent = hint.text; el.classList.toggle('missing', hint.missing); }
       document.querySelectorAll('.cur-label').forEach(span=>{ span.textContent = cur; });
       // 换币种后，格子里写着别的货币的值要重新判断
-      pnGrid.querySelectorAll('.pn-cell').forEach(cell=>validatePnCell(pnGrid, cell));
-      refreshPnGrid(pnGrid);
+      const grid = document.querySelector('[data-pn-grid="submit"]');  // 填回草稿时表格会被换掉，不用闭包里的旧表格
+      if(grid){ grid.querySelectorAll('.pn-cell').forEach(cell=>validatePnCell(grid, cell)); refreshPnGrid(grid); }
       recomputePnTotals();
     };
   }
@@ -5093,6 +5544,7 @@ function wireEvents(){
       lateReason: val('fLateReason').trim()
     };
     let subId = '', uploadKey = '';
+    const draftId = state.regDraftId, draftOwner = regFormOwner, sentSnap = regFormSnapshot();  // v3 Phase-51
     submitBtn.disabled = true; // guard against double-clicks (second submit would hit the duplicate gate)
     try{
       const resp = await API.post('/api/submissions', payload);
@@ -5100,6 +5552,10 @@ function wireEvents(){
       subId = resp.subId; uploadKey = resp.uploadKey || '';
     }catch(err){ showError(String(err.detail||err.message).split('\n')); submitBtn.disabled = false; return; }
     submitBtn.disabled = false;
+    // 提交成功：这份草稿与暂存删掉（提交期间换了页、又回到提交页时，询问恢复的也是刚提交的内容，一并收起）
+    regAfterSubmit(draftId, draftOwner, sentSnap);
+    if(state.regOffer && regSame(state.regOffer.data, sentSnap)){ state.regOffer = null; refreshRegDraftBar(); }
+    if(submitBtn.isConnected) regFormBaseline = null;
     const queued = SUBMIT_FILES; SUBMIT_FILES = [];
     const doneText = `✓ Submitted for Registration (${subId}) — Waiting for the Registration Confirmation. The SBS Procurement approver has been notified.`;
     if(!submitBtn.isConnected){ toast(`✓ Submitted for Registration (${subId}).`); if(queued.length) uploadSubmissionFiles(subId, uploadKey, queued, doneText); return; }
@@ -5138,6 +5594,7 @@ function wireEvents(){
     fileDrop.ondragleave = ()=> fileDrop.classList.remove('over');
     fileDrop.ondrop = e=>{ e.preventDefault(); fileDrop.classList.remove('over'); addFiles([...((e.dataTransfer&&e.dataTransfer.files)||[])]); };
   }
+  wireRegDrafts();  // v3 Phase-51：登记草稿（本机浏览器）
   // 案例页（管理员）：加文件 / 删文件；从服务器文件库挂文件（v3 Phase-18）
   // v3 Phase-19：编辑状态下也能加 / 删文件 —— 重画页面前先把还没保存的编辑内容收进 editBuffer，一次保存不丢
   const keepEdits = ()=>{ if(state.detailEditMode && state.editBuffer) syncEditBufferFromDom(); };
@@ -5403,6 +5860,7 @@ function openFromHash(){
 }
 window.addEventListener('hashchange', openFromHash);
 document.getElementById('app').addEventListener('input', ()=>{ state.formDirty = true; });
+window.addEventListener('pagehide', ()=>regCaptureAutosave());  // v3 Phase-51：关标签页 / 刷新前暂存登记表
 document.getElementById('app').addEventListener('change', ()=>{ state.formDirty = true; });
 </script>
 </body>
