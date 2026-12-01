@@ -202,6 +202,8 @@ def snapshot(state: dict[str, Any]) -> dict[str, Any]:
         "fxSettings": state.get("fx", logic.FX_DEFAULTS),
         "registrationSettings": state.get("registration", logic.REGISTRATION_DEFAULTS),
         "serverTimezone": get_settings().timezone,
+        # v3 Phase-54：自动提醒的发送时刻（参考时区的整点），页面说明与"下次自动提醒"日期用
+        "reminderSendHour": logic.REMINDER_SEND_HOUR,
         # v3 Phase-18：待办分类关键词与职能建议，编辑页实时预览用同一套规则
         "taskRules": logic.task_rules(),
         # v3 Phase-37：编辑页 Commodity 下拉的规范清单（选了 Commodity，Cluster 跟着变）

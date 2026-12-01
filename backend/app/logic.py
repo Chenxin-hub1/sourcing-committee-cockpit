@@ -69,7 +69,7 @@ CONTACTS = {
 }
 REMINDER_DEFAULTS: dict[str, Any] = {
     "enabled": True, "daysBefore": 0, "onDueDate": True, "overdueEveryDays": 1,
-    "channel": "Email + Teams", "alwaysCc": "", "lastRunDate": None, "lastRun": None,
+    "channel": "Email + Teams", "alwaysCc": "", "lastRunDate": None, "lastSendDate": None, "lastRun": None,
 }
 
 # 登记截止（反馈 PPT 第 2 页）：会议固定周三，截止 = 会前 daysBefore 天的 cutoffTime；timezone 空 = 服务器时区。
@@ -1214,6 +1214,41 @@ def delete_case_by_swat(cases: list[dict], submissions: list[dict], swat_id: str
 
 # ============================= 提醒引擎（每日检查 + 手动发送） =============================
 
+# v3 Phase-54（用户 2026-12-01 定）：自动提醒只在工作时间发——周一到周五、参考时区（SC_TIMEZONE，
+# 服务器为 Europe/Berlin）09:00 以后。逾期标记不受影响，过了半夜照常更新。
+REMINDER_SEND_HOUR = 9
+
+
+def in_send_window(now: datetime) -> bool:
+    """现在能不能发自动提醒：工作日（周一=0 … 周五=4）且已过 REMINDER_SEND_HOUR 点。"""
+    return now.weekday() < 5 and now.hour >= REMINDER_SEND_HOUR
+
+
+def reminder_check_due(settings: dict, now: datetime) -> bool:
+    """后台整点循环要不要跑每日检查：今天还没跑过（先把逾期标出来），或已进发送时段而今天还没发过。"""
+    today = now.date().isoformat()
+    if settings.get("lastRunDate") != today:
+        return True
+    return in_send_window(now) and settings.get("lastSendDate") != today
+
+
+def _reminder_fires(days_until: int, days_before: int, on_due_date: bool, overdue_every: int) -> bool:
+    """某一天（距截止 days_until 天）按规则该不该提醒——不管那天是不是工作日。"""
+    if days_before > 0 and days_until == days_before:
+        return True
+    if days_until == 0 and on_due_date:
+        return True
+    return days_until < 0 and overdue_every > 0 and (-days_until) % overdue_every == 0
+
+
+def _reminder_label(days_until: int) -> str:
+    """提醒标题按今天的实际情况写（周一补发周末那封时写"已超期 N 天"，不写当时的"今天到期"）。"""
+    if days_until > 0:
+        return f"Due in {days_until} day{'s' if days_until != 1 else ''}"
+    if days_until == 0:
+        return "Due today"
+    return f"Overdue by {-days_until} day{'s' if days_until != -1 else ''}"
+
 
 def run_daily_reminder_check(cases: list[dict], settings: dict, log: list[dict], *,
                              force: bool = False, base_url: str = "") -> dict:
@@ -1221,13 +1256,19 @@ def run_daily_reminder_check(cases: list[dict], settings: dict, log: list[dict],
 
     log 为最新在前；每任务每日最多一次（lastAutoReminderDate 守卫）；v3 Phase-41 起 PENDING 案例的待办也参与。
     返回值 changed 为本次被修改的案例 id 列表 —— 持久层据此做按行增量写，不再全表重写。
+
+    v3 Phase-54：逾期标记随时更新；发送只在 in_send_window 内（force 也一样）。周一把周六、周日
+    本该发的一并补上（按规则那几天任一天该提醒，今天就发一封，标题按今天的实际情况写）。
     """
     now = na_now()
     today = now.date().isoformat()
     overdue_marked = sent = 0
     changed: set[str] = set()
     days_before = int(settings.get("daysBefore") or 0)
+    on_due_date = bool(settings.get("onDueDate"))
     overdue_every = int(settings.get("overdueEveryDays") or 0)
+    can_send = bool(settings.get("enabled")) and in_send_window(now)
+    catch_up_days = 2 if now.weekday() == 0 else 0  # 周一：周六（+2）、周日（+1）没发的补上
     for c in cases:
         for t in c.get("followUps") or []:
             if t.get("status") not in ("Open", "Overdue"):
@@ -1246,19 +1287,14 @@ def run_daily_reminder_check(cases: list[dict], settings: dict, log: list[dict],
             elif days_until >= 0 and t.get("status") == "Overdue":
                 t["status"] = "Open"
                 changed.add(c["id"])
-            if not settings.get("enabled"):
+            if not can_send:
                 continue
             if t.get("lastAutoReminderDate") == today:
                 continue
-            trigger = None
-            if days_until == days_before and days_before > 0:
-                trigger = f"Due in {days_before} days"
-            elif days_until == 0 and settings.get("onDueDate"):
-                trigger = "Due today"
-            elif days_until < 0 and overdue_every > 0 and (-days_until) % overdue_every == 0:
-                trigger = f"Overdue by {-days_until} days"
-            if not trigger:
+            if not any(_reminder_fires(days_until + k, days_before, on_due_date, overdue_every)
+                       for k in range(catch_up_days + 1)):
                 continue
+            trigger = _reminder_label(days_until)
             rc = task_recipient(t)
             cc = ", ".join(x for x in [rc["cc"], settings.get("alwaysCc")] if x)
             channel = t.get("channel") or settings.get("channel")
@@ -1287,6 +1323,8 @@ def run_daily_reminder_check(cases: list[dict], settings: dict, log: list[dict],
             elif t.get("status") == "Open":
                 open_total += 1
     settings["lastRunDate"] = today
+    if in_send_window(now):
+        settings["lastSendDate"] = today  # 今天的发送轮已跑（提醒关着也算：之后打开要等明天，同 lastRunDate 原行为）
     settings["lastRun"] = {"when": fmt_when(now), "auto": not force, "overdueMarked": overdue_marked,
                            "sent": sent, "overdueTotal": overdue_total, "openTotal": open_total}
     return {"overdueMarked": overdue_marked, "sent": sent, "overdueTotal": overdue_total, "openTotal": open_total,

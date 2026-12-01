@@ -78,7 +78,7 @@ docker compose up -d --build
 | 术语归一（Cluster / Commodity） | 从 Excel 导入的 Commodity 原文自动映射到三个固定 Cluster + 规范 Commodity 名（词表在 `backend/app/commodities.py`，v3 Phase-18）；服务启动时按词表版本自动重算一次，`python -m app.migrations normalize-clusters` 可先看映射表（`--apply` 写回）。认不出的原文保持原样，列在预览的 notes 里，补进词表后把 `VERSION` 加一即可 |
 | 导入历史 Excel | 最简单：Sourcing admin 登录首页，"Stored weekly files" 下拉框旁点 "Add all not yet imported" 再 Import（36 周历史文件随程序放在 `backend/app/history/`，`git pull` 就有）。命令行方式：把 "KW39, 23.09.2026" 这类周文件夹（含里面的 Agenda / MM .xlsx）拷到服务器，`python -m app.migrations import-excel <文件夹> --apply`（免安装方式用 `..\windows-portable\python\python.exe -m app.migrations …`，在 backend 目录下跑）；先不带 `--apply` 看预览。每周只放一份文件（优先 MM）。同一周再跑会替换上次导入的案例 |
 | 改端口 | 在 `.env` 设置 `SC_PORT`（如 `80`），同步修改 `SC_PUBLIC_URL`，再 `docker compose up -d`；Windows 则重启启动脚本。容器内仍监听 8000，无须改 Compose 文件 |
-| 改提醒时区 | `.env` 里 `SC_TIMEZONE=Asia/Shanghai`（IANA 名）后 `docker compose up -d` |
+| 改提醒时区 | `.env` 里 `SC_TIMEZONE=Asia/Shanghai`（IANA 名）后 `docker compose up -d`（工作日 09:00 的发送时刻跟着这个时区走） |
 | 清空演示数据、从零开始 | 先完成备份，再 `docker compose down`；将原 `data` 目录改名留存，创建新的空目录；设置 `SC_SEED_ON_EMPTY=false` 后启动 |
 | 换 PostgreSQL | 当前交付仅验证 SQLite；切换需补充异步数据库驱动、连接配置、迁移及并发验证，不能只改连接串 |
 
@@ -104,7 +104,7 @@ EUR 改造之前登记的案例（含模板演示数据）没有币种信息、�
 
 ## 提醒真实外发（邮件 + Teams）
 
-服务器容器 7×24 运行，每天自动执行提醒检查（启动时 + 每小时）：任务**到期当天**、以及**逾期后每 N 天**（规则在 Follow-ups 页可调）自动发送，无需任何人打开页面。每次发送都记进服务器库里的提醒日志（含每通道投递结果，未配置的通道记 `skipped`，不会报错）；v3 Phase-43 起页面不再显示这份日志，Follow-ups 每行只显示 "Auto-reminded today ✓" / 下次自动提醒日期。
+服务器容器 7×24 运行，自动执行提醒检查（启动时 + 每个整点）：任务**到期当天**、以及**逾期后每 N 天**（规则在 Follow-ups 页可调）自动发送，无需任何人打开页面。v3 Phase-54 起只在**工作时间**发：周一到周五、`SC_TIMEZONE` 的 **09:00** 以后（服务器为柏林时间）；过了半夜只更新 Overdue 状态，不发；周六、周日不发，周一 09:00 把周末本该发的一并补上（标题写当天实际情况，如 "Overdue by 2 days"）；节假日照常发。服务器半夜重启也不会立刻发。每次发送都记进服务器库里的提醒日志（含每通道投递结果，未配置的通道记 `skipped`，不会报错）；v3 Phase-43 起页面不再显示这份日志，Follow-ups 每行只显示 "Auto-reminded today ✓" / 下次自动提醒日期。
 
 除定时提醒外，**审批结果邮件**（管理员确认/退回登记时发给提交人——即提交页承诺的通知）也走同一条 SMTP 通道：未配置时同样记 `skipped`，Approvals 页 Recently Processed 列表可见每次通知的投递结果。
 

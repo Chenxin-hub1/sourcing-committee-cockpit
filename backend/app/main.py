@@ -87,7 +87,7 @@ async def _run_check_if_due(session, *, force: bool = False) -> bool:
     fresh: list[dict] = []
     async with _write_lock:
         state = await service.load_state(session)
-        if not force and state["settings"].get("lastRunDate") == logic.today_iso():
+        if not force and not logic.reminder_check_due(state["settings"], logic.na_now()):
             return False
         result = logic.run_daily_reminder_check(state["cases"], state["settings"], state["log"],
                                                 force=force, base_url=get_settings().public_url)
@@ -107,9 +107,15 @@ async def _run_check_if_due(session, *, force: bool = False) -> bool:
     return True
 
 
+def _seconds_until_next_hour() -> float:
+    """睡到下一个整点过 5 秒（v3 Phase-54）：09:00 的提醒在 09:00 发，而不是"启动时刻 + 整小时"随机晚到 1 小时内。
+    按 UTC 秒数取整点；SC_TIMEZONE 都是整小时偏移（Europe/Berlin、Asia/Shanghai、America/New_York）。"""
+    return 3600 - time.time() % 3600 + 5
+
+
 async def _hourly_loop() -> None:
     while True:
-        await asyncio.sleep(3600)
+        await asyncio.sleep(_seconds_until_next_hour())
         try:
             async with SessionLocal() as session:
                 await _run_check_if_due(session)
@@ -859,8 +865,12 @@ async def save_reminder_settings(b: ReminderSettingsIn) -> dict:
         await _run_check_if_due(session, force=True)
         async with _write_lock:
             state = await service.load_state(session)
-            return {"ok": True, "message": "Saved — reminders re-checked with the new rules.",
-                    "snapshot": service.snapshot(state)}
+            if logic.in_send_window(logic.na_now()):
+                message = "Saved — reminders re-checked with the new rules."
+            else:
+                message = (f"Saved. Reminders go out on weekdays from {logic.REMINDER_SEND_HOUR:02d}:00 "
+                           f"({get_settings().timezone}), so the next ones will be sent then.")
+            return {"ok": True, "message": message, "snapshot": service.snapshot(state)}
 
 
 # ============================= 议程 / 纪要导出 =============================

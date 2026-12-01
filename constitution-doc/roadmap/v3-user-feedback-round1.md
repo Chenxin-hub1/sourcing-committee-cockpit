@@ -527,3 +527,15 @@ Description: 领导 2026-11-23（Teams 截图）："would it be possible that we
 
 Spec: non-spec
 
+
+## Phase-54: 自动提醒只在工作时间发（工作日柏林 09:00）
+
+Status: `awaiting-acceptance`
+
+Description: 用户 2026-12-01："提醒时间能不能改在工作时间"。此前每日检查在服务器时区（`SC_TIMEZONE`，服务器为 Europe/Berlin）日期一变就发，实际在半夜 0–1 点、周末照发，服务器重启也会立刻发当天那批。用户同日定：发送时间 09:00 柏林时间（跟随 `SC_TIMEZONE`，不做页面设置）；周六、周日不发，周一补发周末本该发的（不做周五提前提醒，节假日不处理）。
+
+实现（2026-12-01）：`logic.REMINDER_SEND_HOUR = 9`、`in_send_window`（周一至周五且 ≥ 09:00，参考时区）。`run_daily_reminder_check` 逾期标记照旧随时更新，发送只在发送时段内（管理员 Save 后的强制重跑也一样）；周一按周六、周日、今天三天里任一天该提醒就发一封（`_reminder_fires`），标题按今天的实际情况写（`_reminder_label`，单数改成 "1 day"）；发送轮跑过记 `lastSendDate`。`main._run_check_if_due` 的守卫改为 `logic.reminder_check_due`：今天没跑过（先标逾期），或已进发送时段而今天还没发过；后台循环改成睡到下一个整点过 5 秒，09:00 的提醒准点发。Save 时不在发送时段，返回 "Saved. Reminders go out on weekdays from 09:00 (…)…"，页面显示服务端返回的提示。快照带 `reminderSendHour`；Follow-ups 页 Automatic Reminders 的说明写明发送时间与周末规则；每行的 "Auto reminder: 日期" 落在周末的顺延到周一。DEPLOY.md 同步。
+
+验证（2026-12-01）：pytest 685（新增 tests/test_phase54.py 8 项：发送时段边界；半夜只标逾期不发、同日 09:00 发且一天一轮、每条一天一封；周末强制重跑也不发但照标逾期；周一补周六 / 周日（到期当天、每 7 天的超期提醒）、不该发的不发；周二不补；提醒关着也结束当天发送轮；周末 Save 的提示与快照字段）、前端回归 74（新增 1 条：周日今天到期 / 周六到期 / 超期落周六都顺延到周一，工作日不变，提醒关时无日期；说明文字跟随 `reminderSendHour` 与时区）、滚动回归 17、ruff。
+
+Spec: non-spec

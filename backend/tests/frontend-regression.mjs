@@ -3192,6 +3192,28 @@ try{
     }
   });
 
+  await test('Next auto reminder skips the weekend and the card says when reminders go out (v3 Phase-54)', async()=>{
+    // 固定时钟 2026-12-20 12:00Z = 纽约周日 07:00
+    const {page, context} = await fixture({user:'admin'});
+    const got = await page.evaluate(()=>{
+      applySnapshot({reminderSettings:{enabled:true, daysBefore:0, onDueDate:true, overdueEveryDays:7}, reminderSendHour:9});
+      const next = (dueDate, extra={}) => nextReminderDate({dueDate, status:'Open', ...extra});
+      return {
+        sundayToday: next('2026-12-20'),         // 今天周日到期 → 周一
+        saturday: next('2026-12-26'),            // 周六到期 → 下周一
+        tuesday: next('2026-12-22'),             // 工作日不变
+        overdueSat: next('2026-12-12'),          // 超期 7 天落在 12-19 周六 → 顺延到 12-21 周一（服务端周一补发）
+        off: (applySnapshot({reminderSettings:{enabled:false}}), next('2026-12-22')),
+      };
+    });
+    assert.deepEqual(got, {sundayToday:'2026-12-21', saturday:'2026-12-28', tuesday:'2026-12-22', overdueSat:'2026-12-21', off:null});
+    await page.evaluate(()=>{ applySnapshot({reminderSettings:{enabled:true}, reminderSendHour:8}); state.view='followups'; render(); });
+    await goTo(page, 'followups');
+    const tip = await page.locator('.section-card h3 .info-tip').filter({hasText:''}).evaluateAll(els=>els.map(e=>e.getAttribute('aria-label')).join(' | '));
+    assert.match(tip, /Reminders go out on weekdays at 08:00 \(America\/New_York time\); anything that falls on a Saturday or Sunday is sent on Monday\./);
+    await context.close();
+  });
+
   console.log(`${passed} frontend regression checks passed.`);
 }finally{
   await browser.close();

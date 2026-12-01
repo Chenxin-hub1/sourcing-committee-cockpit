@@ -1292,11 +1292,13 @@ const state = {
 const REMINDED = new Set(); // session-only: which follow-ups have had a reminder sent
 
 /* ===================== Automatic reminders =====================
-   Rules live here (Admin-editable). The daily check runs by itself whenever the Cockpit is open
-   (on load and every hour after that) — it marks overdue tasks and sends the due reminders, logging each one.
+   Rules live here (Admin-editable). The daily check runs on the server (on startup and on every full hour):
+   overdue tasks are marked as soon as the date rolls over, but reminders go out only on weekdays from
+   REMINDER_SEND_HOUR:00 server time (v3 Phase-54) — what fell on the weekend is sent on Monday.
    Sending is real since v2: the server delivers via SMTP relay / Teams and records the result per channel. */
 const REMINDER_DEFAULTS = { enabled:true, daysBefore:0, onDueDate:true, overdueEveryDays:1, channel:'Email + Teams', alwaysCc:'', lastRunDate:null, lastRun:null };
 let REMINDER_SETTINGS = Object.assign({}, REMINDER_DEFAULTS);
+let REMINDER_SEND_HOUR = 9; // 服务端快照 reminderSendHour 覆盖
 try{ const saved = JSON.parse(localStorage.getItem('sc_reminder_settings_v2')||'null'); if(saved) REMINDER_SETTINGS = Object.assign({}, REMINDER_DEFAULTS, saved); }catch(e){}
 function saveReminderSettings(){ try{ localStorage.setItem('sc_reminder_settings_v2', JSON.stringify(REMINDER_SETTINGS)); }catch(e){} }
 const AUTO_LOG = []; // newest first: {when, trigger, swatId, task, to, cc, channel, message}
@@ -1387,6 +1389,7 @@ function applySnapshot(j){
   if(j.fxSettings) FX_SETTINGS = j.fxSettings;
   if(j.registrationSettings) REGISTRATION_SETTINGS = j.registrationSettings;
   if(j.serverTimezone) SERVER_TZ = j.serverTimezone; // "today" follows the server's SC_TIMEZONE
+  if(Number.isInteger(j.reminderSendHour)) REMINDER_SEND_HOUR = j.reminderSendHour; // v3 Phase-54
   if(j.taskRules) TASK_RULES = j.taskRules;
   if(Array.isArray(j.commodityOptions)) COMMODITY_OPTIONS = j.commodityOptions;
 }
@@ -1422,7 +1425,9 @@ function nextReminderDate(t){
   if(Number(S.daysBefore)>0) cands.push(addDays(t.dueDate, -Number(S.daysBefore)));
   if(S.onDueDate) cands.push(t.dueDate);
   if(Number(S.overdueEveryDays)>0){ const k = Number(S.overdueEveryDays); for(let i=1;i<=52;i++) cands.push(addDays(t.dueDate, i*k)); }
-  const future = cands.filter(d=> d>today || (d===today && !remindedToday)).sort();
+  // v3 Phase-54：周末不发，落在周六 / 周日的顺延到周一（服务端周一补发）
+  const weekday = iso => { const w = new Date(iso+'T00:00:00').getDay(); return w===6 ? addDays(iso,2) : w===0 ? addDays(iso,1) : iso; };
+  const future = cands.map(weekday).filter(d=> d>today || (d===today && !remindedToday)).sort();
   return future[0]||null;
 }
 // Returns {overdueMarked, sent, overdueTotal, openTotal}. force=true re-runs today's check even if it already ran.
@@ -3227,7 +3232,7 @@ function renderAutoReminderCard(){
   const S = REMINDER_SETTINGS; const admin = state.isSysAdmin;
   return `
   <div class="card section-card" style="margin-top:18px;">
-    <h3>Automatic Reminders ${S.enabled?'<span class="badge approved">ON</span>':'<span class="badge noaction">OFF</span>'}${infoTip(`Every task is reminded automatically on its due date, and then every ${Number(S.overdueEveryDays)===1?'day':S.overdueEveryDays+' days'} while it stays Overdue — nothing to click. Each reminder shows in the table above ("Auto-reminded" under the due date). If you want to nudge someone in between, use "Send reminder" on that row.`)}</h3>
+    <h3>Automatic Reminders ${S.enabled?'<span class="badge approved">ON</span>':'<span class="badge noaction">OFF</span>'}${infoTip(`Every task is reminded automatically on its due date, and then every ${Number(S.overdueEveryDays)===1?'day':S.overdueEveryDays+' days'} while it stays Overdue — nothing to click. Reminders go out on weekdays at ${String(REMINDER_SEND_HOUR).padStart(2,'0')}:00 (${esc(SERVER_TZ||"server")} time); anything that falls on a Saturday or Sunday is sent on Monday. Each reminder shows in the table above ("Auto-reminded" under the due date). If you want to nudge someone in between, use "Send reminder" on that row.`)}</h3>
     <div class="form-grid reminder-settings-grid">
       <div class="form-field"><label>Automatic reminders</label>${admin?`<select class="edit-input" id="rsEnabled"><option value="1" ${S.enabled?'selected':''}>ON</option><option value="0" ${!S.enabled?'selected':''}>OFF</option></select>`:`<div class="v">${S.enabled?'ON':'OFF'}</div>`}</div>
       <div class="form-field"><label>While overdue, remind every N days</label>${admin?`<input class="edit-input" id="rsOverdueEvery" type="number" min="1" max="60" value="${escapeAttr(S.overdueEveryDays)}"/>`:`<div class="v">${S.overdueEveryDays}</div>`}</div>
@@ -4939,7 +4944,7 @@ function wireEvents(){
       applySnapshot(resp.snapshot); // snapshot includes the settings after the server's forced re-check
     }catch(err){ rsSave.disabled = false; toast('⚠ '+(err.detail||err.message)); return; }
     render();
-    const m = document.getElementById('rsMsg'); if(m) m.textContent = 'Saved — reminders re-checked with the new rules.';
+    const m = document.getElementById('rsMsg'); if(m) m.textContent = resp.message || 'Saved — reminders re-checked with the new rules.';
   };
   document.querySelectorAll('[data-remind-open]').forEach(el=>{
     el.onclick = ()=>{ const id = el.dataset.remindOpen; state.remindOpenId = (state.remindOpenId===id) ? null : id; render(); };
