@@ -196,7 +196,7 @@ def test_sample_workbook_becomes_cases_with_bundle_rows(sample):
     assert (three["peakYearSpend"], three["lifetimeSpend"]) == (1_100_000, 7_500_000)  # 合并单元格只算一次
     assert three["caseStatus"] == "Resubmission Required"
     # 案例 4：议程行没有决议 → Pending；读不懂的金额记 0 并给警告；SWAT 是自由文本原样保留
-    assert four["meetingDecision"] == "PENDING" and four["committeeDiscussion"] == "Pending for Sourcing Committee Review"
+    assert four["meetingDecision"] == "PENDING" and four["committeeDiscussion"] == ""  # Phase-55：没纪要留空
     assert (four["peakYearSpend"], four["lifetimeSpend"]) == (0, 149_000) and four["swatId"] == "TBD in supplyon"
     assert any("Row 8 peak spend: cannot read amount" in w for w in report["warnings"])
     assert any("CNY converted" in w for w in report["warnings"])

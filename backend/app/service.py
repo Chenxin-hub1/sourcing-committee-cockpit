@@ -37,6 +37,7 @@ COMMODITY_KEY = "commodity_vocabulary"  # {"version": N}：已按 commodities.VE
 COMMODITY_EDITS_KEY = "commodity_hand_edits"  # {"done": true}：已给 Phase-37 之前手改过的案例补上标记
 WEEK_NUMBERING_KEY = "week_numbering"  # {"scheme": "iso"}：已换成 ISO 周（v3 Phase-13）
 CASE_NUMBERING_KEY = "case_numbering"  # {"scheme": "per-year-week"}：已按年份 + 周整理过案例号（v3 Phase-21）
+PENDING_DISCUSSION_KEY = "pending_discussion_placeholder"  # {"cleared": true}：已清掉旧的 Pending 占位句（v3 Phase-55）
 SESSION_TTL_SECONDS = 7 * 24 * 3600  # 登录 7 天过期：泄露窗口有界，列表不无限增长
 
 
@@ -387,6 +388,7 @@ async def init_db(session) -> None:
     await _mark_commodity_edits(session)
     await _migrate_commodities(session)
     await _migrate_case_numbers(session)
+    await _clear_pending_discussion(session)
     await _ensure_bootstrap_admin(session)
     await _refresh_owners(session)
     await session.commit()
@@ -425,6 +427,20 @@ async def _migrate_case_numbers(session) -> None:
         # warning 级：uvicorn 只输出 warning 及以上，一次性改数据要在 docker logs 里留痕
         log.warning("case number %s %s: #%s -> #%s", logic.week_label(c), c.get("swatId"), before[c["id"]], c["caseNumber"])
     await _set_kv(session, CASE_NUMBERING_KEY, {"scheme": "per-year-week"})
+
+
+async def _clear_pending_discussion(session) -> None:
+    """v3 Phase-55：一次性把 Committee Discussion 恰好是旧占位句（"Pending for Sourcing Committee Review"）的案例清空。
+
+    只认整句完全一样的（前后空白不算）；人写过别的内容的一律不动。之后新案例不再预填，不需要重跑。"""
+    if (await _kv_doc(session, PENDING_DISCUSSION_KEY) or {}).get("cleared"):
+        return
+    for row in (await session.execute(select(CaseRow))).scalars():
+        if (row.doc.get("committeeDiscussion") or "").strip() == logic.LEGACY_PENDING_DISCUSSION:
+            row.doc = {**row.doc, "committeeDiscussion": ""}
+            # warning 级：uvicorn 只输出 warning 及以上，一次性改数据要在 docker logs 里留痕
+            log.warning("committee discussion placeholder cleared: %s %s", logic.week_label(row.doc), row.doc.get("swatId"))
+    await _set_kv(session, PENDING_DISCUSSION_KEY, {"cleared": True})
 
 
 async def _refresh_owners(session) -> None:

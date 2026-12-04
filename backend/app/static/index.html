@@ -4549,7 +4549,9 @@ function renderDetail(){
 
       <div class="card section-card">
         <h3>Committee Discussion</h3>
-        ${editing ? eta('editDiscussion', b.committeeDiscussion) : `<div class="discussion-box">${esc(c.committeeDiscussion)}</div>`}
+        ${editing ? eta('editDiscussion', b.committeeDiscussion)
+          : (c.committeeDiscussion||'').trim() ? `<div class="discussion-box">${esc(c.committeeDiscussion)}</div>`
+          : `<div style="color:var(--ink-faint);font-size:12.5px;">No discussion recorded yet.</div>`}
       </div>
 
       <div class="card section-card" style="margin-bottom:0;">

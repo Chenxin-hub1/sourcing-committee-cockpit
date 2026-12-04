@@ -539,3 +539,15 @@ Description: 用户 2026-12-01："提醒时间能不能改在工作时间"。此
 验证（2026-12-01）：pytest 685（新增 tests/test_phase54.py 8 项：发送时段边界；半夜只标逾期不发、同日 09:00 发且一天一轮、每条一天一封；周末强制重跑也不发但照标逾期；周一补周六 / 周日（到期当天、每 7 天的超期提醒）、不该发的不发；周二不补；提醒关着也结束当天发送轮；周末 Save 的提示与快照字段）、前端回归 74（新增 1 条：周日今天到期 / 周六到期 / 超期落周六都顺延到周一，工作日不变，提醒关时无日期；说明文字跟随 `reminderSendHour` 与时区）、滚动回归 17、ruff。
 
 Spec: non-spec
+
+## Phase-55: Committee Discussion 不再预填 "Pending for Sourcing Committee Review"
+
+Status: `awaiting-acceptance`
+
+Description: 用户 2026-12-04（截图：案例详情页 Committee Discussion 一栏）："里面的内容能去掉吗，每次都需要手动去掉"。此前登记确认成新案例时，系统把 Committee Discussion 预填成 "Pending for Sourcing Committee Review"，Excel 导入的 Pending 案例没有纪要时也一样，会后写纪要要先删掉这句话。
+
+实现（2026-12-04）：登记确认建案例（`logic` 确认逻辑）与 Excel 导入（`excel_import`，没纪要时）的 `committeeDiscussion` 都改为空。旧占位句收成常量 `logic.LEGACY_PENDING_DISCUSSION`，只用来认旧数据：启动时 `service._clear_pending_discussion` 一次性把 Committee Discussion 恰好是这句话（前后空白不算）的案例清空，人在后面接着写过内容的不动，每清一条在日志留 warning，做完记 KV `pending_discussion_placeholder`，以后不再跑；纪要导出（`exports._notes`）照旧跳过以这句开头的旧内容。案例详情页 Committee Discussion 为空时显示淡色 "No discussion recorded yet."，不再是空框；编辑页文本框为空，直接写纪要。
+
+验证（2026-12-04）：pytest 687（新增 tests/test_phase55.py 2 项：确认登记后的 Pending 案例会议讨论为空；启动清理只清整句占位句（含前后空白）、接着写过内容的与别的纪要不动、只跑一次；改 test_phase31、test_excel_import 的期望值）、前端回归 74（Phase-31 那条改为空讨论，检查显示 "No discussion recorded yet." 且没有空框）、滚动回归 17、ruff check。
+
+Spec: non-spec

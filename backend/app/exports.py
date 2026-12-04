@@ -109,7 +109,7 @@ def _notes(c: dict) -> str:
     """纪要的 Notes / Task 列：委员会讨论 + 编号的待办（任务 — 负责人, 到期 [状态]）。"""
     parts: list[str] = []
     discussion = (c.get("committeeDiscussion") or "").strip()
-    if discussion and not discussion.startswith("Pending for Sourcing Committee Review"):
+    if discussion and not discussion.startswith(logic.LEGACY_PENDING_DISCUSSION):
         parts.append(discussion)
     # v3 Phase-41：Pending 案例也可能有待办（上过会、批准前还要办的事），一样列出
     for i, t in enumerate(c.get("followUps") or [], start=1):

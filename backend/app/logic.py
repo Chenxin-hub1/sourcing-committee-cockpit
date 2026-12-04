@@ -26,6 +26,9 @@ ACTION_TAGS = ["Cost", "Volume", "Timing", "Quality", "Capacity", "Commercial Te
 # 反馈 PPT 第 4 页：待办的固定分类（编辑页只提供这八个；ACTION_TAGS 是种子数据里的旧标签，旧任务上保留显示）
 # 案例地区，按这个顺序存成 "AP + EU + NA + CLS"。v3 Phase-48（领导 2026-11-20）：加 CLS，排在最后，旧数据的写法不变
 REGION_CODES = ("AP", "EU", "NA", "CLS")
+# v3 Phase-55：以前新案例 / 导入的 Pending 案例预填在 Committee Discussion 里的占位句；现在留空，
+# 这个常量只用来认出旧数据（启动时一次性清掉、纪要导出时跳过）
+LEGACY_PENDING_DISCUSSION = "Pending for Sourcing Committee Review"
 ACTION_CATEGORIES = ["CQA", "Volume", "Technical", "Timing", "Supplier strategy", "BPG", "Saving", "Further VAVE"]
 # v3 Phase-18（领导：去掉手点分类，回到自由文本标签，由系统按关键词归类）。
 # 规则：任务 / 标签 / 备注里出现关键词即归入该分类；一个待办可落多类，顺序按 ACTION_CATEGORIES。
@@ -1149,7 +1152,7 @@ def confirm_submission(sub: dict, cases: list[dict]) -> dict:
         "presenter": sub.get("presenter", ""), "decisionLevel": sub.get("decisionLevel", ""),
         "peakYearSpend": sub.get("peakYearSpend") or 0, "leadTime": sub.get("leadTime") or "",
         "lifetimeSpend": sub.get("lifetimeSpend") or 0,
-        "committeeDiscussion": "Pending for Sourcing Committee Review",
+        "committeeDiscussion": "",  # v3 Phase-55：留空，会后直接写纪要，不用先删占位句
         "submitterComments": sub.get("committeeDiscussion") or "",
         "meetingDecision": "PENDING", "caseStatus": "Open", "actionStatus": None,
         "meetingDateLabel": sub.get("meetingDateLabel") or None,

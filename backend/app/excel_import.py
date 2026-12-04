@@ -504,7 +504,7 @@ def parse_workbook(data: bytes, filename: str, fx_settings: dict | None = None, 
             "presenter": _line(head["presenter"]), "decisionLevel": normalize_level(head["decisionLevel"]),
             "peakYearSpend": _whole_eur(peak_total), "lifetimeSpend": _whole_eur(life_total), "spendCurrency": "EUR",
             "toolingPayment": "",  # 商务字段存在但为空：详情页才会显示按零件行的件价 / 模具费表
-            "committeeDiscussion": notes or ("Pending for Sourcing Committee Review" if decision == "PENDING" else ""),
+            "committeeDiscussion": notes,  # v3 Phase-55：没有纪要就留空（不再填 Pending 占位句）
             "submitterComments": _clean(head["comment"]),
             "meetingDecision": decision, "decisionText": decision_text,
             "caseStatus": CASE_STATUS.get(decision, "Open"), "actionStatus": None,

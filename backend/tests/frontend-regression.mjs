@@ -2380,7 +2380,7 @@ try{
       return true;
     };
     const mine = await fixture({user:'user', api});
-    seeded = await seed(mine.page, {committeeDiscussion:'Pending for Sourcing Committee Review'});
+    seeded = await seed(mine.page, {committeeDiscussion:''});  // Phase-55：新案例的会议讨论留空
     await mine.page.evaluate(()=>goToDetail('SWAT-TEST'));
     const card = mine.page.locator('.section-card', {has: mine.page.locator('h3', {hasText:'Case Comments'})});
     assert.match(await card.innerText(), /No comments yet\./);
@@ -2392,8 +2392,10 @@ try{
     assert.deepEqual(sent, {method:'PUT', body:{comments:'No tooling budget available. CO current supplier Getac.'}});
     assert.match(await card.innerText(), /No tooling budget available\. CO current supplier Getac\.\s+Last edited by Test owner · Dec 20, 7:00 AM/);
     assert.equal(await mine.page.locator('#caseCommentsEdit').innerText(), 'Edit comments');
-    // 会议讨论那一块不受影响
-    assert.match(await mine.page.locator('.section-card', {has: mine.page.locator('h3', {hasText:/^Committee Discussion/})}).innerText(), /Pending for Sourcing Committee Review/);
+    // 会议讨论那一块不受影响：仍是空的，显示淡色提示而不是空框
+    const discussion = mine.page.locator('.section-card', {has: mine.page.locator('h3', {hasText:/^Committee Discussion/})});
+    assert.match(await discussion.innerText(), /No discussion recorded yet\./);
+    assert.equal(await discussion.locator('.discussion-box').count(), 0);
     await mine.context.close();
 
     assert.equal(asked.length, 1);  // 同一账号同一案例只问一次

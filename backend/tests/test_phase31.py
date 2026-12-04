@@ -33,7 +33,7 @@ async def test_the_submitter_can_edit_case_comments_after_confirmation(async_cli
     assert set(saved["submitterCommentsEdited"]) == {"when", "by"}  # 只记名字和时间，不记邮箱
     assert saved["submitterCommentsEdited"]["by"] == "Test User"
     assert "test.user@zf.com" not in json.dumps(saved)
-    assert saved["committeeDiscussion"] == "Pending for Sourcing Committee Review"  # 不碰会议讨论
+    assert saved["committeeDiscussion"] == ""  # 不碰会议讨论（Phase-55 起新案例留空）
     stored = next(c for c in r.json()["snapshot"]["cases"] if c["id"] == case["id"])
     assert stored["submitterComments"] == saved["submitterComments"]
 
