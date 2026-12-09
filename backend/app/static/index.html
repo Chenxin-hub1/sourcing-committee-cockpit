@@ -506,9 +506,6 @@
   .problem-list li{margin:2px 0;}
   .week-move{display:flex;flex-wrap:wrap;gap:8px;align-items:center;}
   .week-move input{max-width:180px;}
-  .commodity-grid{display:grid;grid-template-columns:1fr 1fr;column-gap:24px;}
-  .commodity-grid .bar-row .blabel{width:190px;}
-  @media(max-width:880px){.commodity-grid{grid-template-columns:1fr;}}
   .block-warning{display:none;margin-top:8px;background:var(--red-tint);border:1px solid #EFC2BC;color:var(--red);padding:9px 12px;border-radius:6px;font-size:12px;font-weight:600;}
   .screening-section{margin-top:20px;padding-top:18px;border-top:1px solid var(--border);}
   .screening-section h3{font-size:12.5px;text-transform:uppercase;letter-spacing:.4px;color:var(--ink-soft);margin:0 0 14px;font-weight:600;}
@@ -3027,14 +3024,13 @@ function renderDashboard(){
     return `<div class="card breakdown-card"><h4>${title}</h4>${rows.length ? rows.map(([k,v])=>barRow(k,v,max)).join('') : `<div class="breakdown-note" style="margin-top:0;">${empty}</div>`}</div>`;
   };
 
-  // Cluster / commodity / region breakdowns: current state of the cases seen in the selected year
+  // Cluster / region breakdowns: current state of the cases seen in the selected year
+  // v3 Phase-56（领导 2026-12-09）：删掉 Cases by Commodity——Commodity 分法没有依据，按 Cluster 看就够
   const latest = latestByCase(yearCases);
   const byCluster = {}; latest.forEach(c=>{ byCluster[c.cluster||'—']=(byCluster[c.cluster||'—']||0)+1; });
-  const byCommodity = {}; latest.forEach(c=>{ const k = c.commodity||c.cluster||'—'; byCommodity[k]=(byCommodity[k]||0)+1; });
   const byRegion = {}; latest.forEach(c=>{ const rs = regionList(c); (rs.length ? rs : ['—']).forEach(r=>{ byRegion[r]=(byRegion[r]||0)+1; }); });
   const multiRegion = latest.some(c=>regionList(c).length>1);
   const maxC = Math.max(1, ...Object.values(byCluster));
-  const maxCo = Math.max(1, ...Object.values(byCommodity));
   const maxR = Math.max(1, ...Object.values(byRegion));
 
   return `
@@ -3089,10 +3085,6 @@ function renderDashboard(){
     <div class="card breakdown-card">
       <h4>Cases by Region · ${esc(String(state.dashYear))}${multiRegion ? infoTip('A case covering several regions is counted once in each, so the bars can add up to more than the total.') : ''}</h4>
       ${Object.entries(byRegion).sort((a,b)=>b[1]-a[1]).map(([k,v])=>barRow(k,v,maxR)).join('')}
-    </div>
-    <div class="card breakdown-card" style="grid-column:1 / -1;">
-      <h4>Cases by Commodity · ${esc(String(state.dashYear))}</h4>
-      <div class="commodity-grid">${Object.entries(byCommodity).sort((a,b)=>b[1]-a[1]).map(([k,v])=>barRow(k,v,maxCo)).join('')}</div>
     </div>
   </div>
   `;

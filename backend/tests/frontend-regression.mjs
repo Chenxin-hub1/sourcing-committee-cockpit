@@ -1750,6 +1750,10 @@ try{
     assert.deepEqual(await bars('Open actions by owner'), ['Ann=1']);
     assert.deepEqual(await bars('Overdue actions by owner'), ['Bob=1']);
     assert.deepEqual(await bars('Cases by Cluster · 2026'), ['Metal=3']);
+    // v3 Phase-56：Cases by Commodity 已删，Cluster / Region 两张保留
+    const caseCards = await page.locator('.breakdown-card h4').allTextContents();
+    assert.ok(caseCards.some(h=>h.startsWith('Cases by Region')), caseCards.join(' | '));
+    assert.ok(!caseCards.some(h=>h.includes('Commodity')) && !(await page.locator('.commodity-grid').count()), caseCards.join(' | '));
     await page.locator('#dashYearSelect').selectOption('2025');
     t = await tiles();
     assert.deepEqual([t.approved, t.open, t.overdue, t.closedaction], [1, 1, 0, 0]);

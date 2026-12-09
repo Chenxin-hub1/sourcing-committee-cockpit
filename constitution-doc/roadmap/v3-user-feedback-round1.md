@@ -551,3 +551,15 @@ Description: 用户 2026-12-04（截图：案例详情页 Committee Discussion �
 验证（2026-12-04）：pytest 687（新增 tests/test_phase55.py 2 项：确认登记后的 Pending 案例会议讨论为空；启动清理只清整句占位句（含前后空白）、接着写过内容的与别的纪要不动、只跑一次；改 test_phase31、test_excel_import 的期望值）、前端回归 74（Phase-31 那条改为空讨论，检查显示 "No discussion recorded yet." 且没有空框）、滚动回归 17、ruff check。
 
 Spec: non-spec
+
+## Phase-56: Dashboard 删掉 "Cases by Commodity"
+
+Status: `awaiting-acceptance`
+
+Description: 领导 2026-12-09（截图：Dashboard 的 Cases by Cluster 打勾、Cases by Commodity 打叉）："这个没有必要单独列出来，删掉就好了"。理由：现在的 Commodity 分法没有依据（比如没有 "Stamping & Mechanical Metals" 这个叫法，"Forging, Forming & Tubes" 也不是一组），登记时也不要求填；正确的大组是 Cluster（Dashboard 已有、登记必填），更细的看 Part Family Code（登记选填）。只删 Dashboard 这张图；编辑页改 Commodity（Phase-37）领导没提，不动。
+
+实现（2026-12-09，index.html）：`renderDashboard` 去掉 byCommodity 统计和 "Cases by Commodity" 卡片，删掉只给它用的 `.commodity-grid` 样式；"Cases by Cluster" / "Cases by Region" 不变。后端、导出、案例数据里的 commodity 字段都没动。
+
+验证（2026-12-09）：前端回归 74（Dashboard 那条加断言：Cases by Region 还在，没有 Commodity 卡片和 `.commodity-grid`）、滚动回归 17。pytest / ruff 未跑（没有改 Python）。
+
+Spec: non-spec
