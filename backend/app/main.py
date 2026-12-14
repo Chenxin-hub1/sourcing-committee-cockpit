@@ -54,6 +54,7 @@ from .schemas import (
     ManualReminderIn,
     PasswordChangeIn,
     RegisterIn,
+    RegistrationEditIn,
     RegistrationSettingsIn,
     RejectIn,
     ReminderSettingsIn,
@@ -680,21 +681,7 @@ async def save_case(row_id: str, b: CaseEditIn, user: Manager) -> dict:
         # v3 Phase-45：只有 Sourcing admin 能手选级别，其他人改了金额按门槛重算；先定级别，演示文稿规则按它判断
         edit["decisionLevel"] = logic.edit_decision_level(
             case, edit, admin_choice=user.get("role") == "admin" and "decisionLevel" in b.model_fields_set)
-        # v3 Phase-19：全部问题一次返回；案例上已有演示文件即满足"演示文稿"规则
-        # v3 Phase-50：案例上已有结案文件（或关闭待办的反馈附件）即满足"最终文件"规则
-        problems = logic.case_edit_problems(edit, imported=excel_import.is_imported(case), has_files=bool(case.get("files")),
-                                            has_final_files=logic.has_final_files_for_edit(case, edit["followUps"]))
-        if commodity_problem := logic.commodity_problem(case, edit["commodity"]):
-            problems.append(commodity_problem)
-        # 只有请求真的带了商务字段才覆盖（model_fields_set），旧客户端 / 只改决议的保存不动它们
-        commercial = (b.model_dump(include=set(COMMERCIAL_INPUT_FIELDS))
-                      if b.model_fields_set & set(COMMERCIAL_INPUT_FIELDS) else None)
-        # 先在副本上合并，再过商务门槛（明确答 No 的拒绝，留空放行），通过才落到内存态与库
-        candidate = deepcopy(case)
-        logic.apply_case_edit(candidate, edit, commercial)
-        problems += logic.commercial_state_problems(candidate)
-        if problems:
-            raise HTTPException(422, "\n".join(problems))
+        candidate = _edit_candidate(case, edit, b)
         left = logic.year_week(case)
         moved = new_day is not None and logic.move_case_to_week(candidate, new_day, state["cases"])
         names = await _owner_names(session)
@@ -711,6 +698,28 @@ async def save_case(row_id: str, b: CaseEditIn, user: Manager) -> dict:
                 await service.upsert_case(session, c)
         await session.commit()
         return {"ok": True, "case": case, "snapshot": service.snapshot(state)}
+
+
+def _edit_candidate(case: dict, edit: dict, b: CaseEditIn | RegistrationEditIn, *, registration: bool = False) -> dict:
+    """编辑保存的校验与合并（Edit Case 与 v3 Phase-57 的登记信息编辑共用）：返回合并好的副本，有问题一次全部 422。
+    registration=True：商务门槛按提交页的（logic.registration_edit_problems），不再用编辑页较宽的。"""
+    # v3 Phase-19：全部问题一次返回；案例上已有演示文件即满足"演示文稿"规则
+    # v3 Phase-50：案例上已有结案文件（或关闭待办的反馈附件）即满足"最终文件"规则
+    problems = logic.case_edit_problems(edit, imported=excel_import.is_imported(case), has_files=bool(case.get("files")),
+                                        has_final_files=logic.has_final_files_for_edit(case, edit["followUps"]))
+    if commodity_problem := logic.commodity_problem(case, edit["commodity"]):
+        problems.append(commodity_problem)
+    # 只有请求真的带了商务字段才覆盖（model_fields_set），旧客户端 / 只改决议的保存不动它们
+    commercial = (b.model_dump(include=set(COMMERCIAL_INPUT_FIELDS))
+                  if b.model_fields_set & set(COMMERCIAL_INPUT_FIELDS) else None)
+    # 先在副本上合并，再过商务门槛（明确答 No 的拒绝，留空放行），通过才落到内存态与库
+    candidate = deepcopy(case)
+    logic.apply_case_edit(candidate, edit, commercial)
+    problems += (logic.registration_edit_problems(case, edit, candidate) if registration
+                 else logic.commercial_state_problems(candidate))
+    if problems:
+        raise HTTPException(422, "\n".join(problems))
+    return candidate
 
 
 def _may_edit_comments(case: dict, submissions: list[dict], user: dict | None, cases: list[dict] | None = None) -> bool:
@@ -744,6 +753,47 @@ async def save_case_comments(row_id: str, b: CaseCommentsIn, user: LoggedIn) -> 
             raise HTTPException(403, "Only the person who registered this case, a Manager or the Sourcing admin can edit its comments.")
         case["submitterComments"] = b.comments
         case["submitterCommentsEdited"] = {"when": logic.fmt_when(logic.na_now()), "by": user["name"]}
+        await service.upsert_case(session, case)
+        await session.commit()
+        return {"ok": True, "case": case, "snapshot": service.snapshot(state)}
+
+
+def _registration_edit_denial(case: dict, state: dict, user: dict | None) -> str | None:
+    """v3 Phase-57：这个人现在能不能改这条记录的登记信息；能改返回 None，否则返回原因。
+    谁能改同 Case Comments（登记本人现查登记单，或经理 / 管理员）；什么时候能改见 logic.registration_edit_block。"""
+    if not _may_edit_comments(case, state["submissions"], user, state["cases"]):
+        return "Only the person who registered this case, a Manager or the Sourcing admin can edit its registration details."
+    return logic.registration_edit_block(case, state["cases"])
+
+
+@app.get("/api/cases/{row_id}/registration/access")
+async def case_registration_access(row_id: str, user: CurrentUser) -> dict:
+    """v3 Phase-57：页面只问"我能不能改登记信息"，拿不到别人的邮箱（同 Case Comments）。"""
+    async with SessionLocal() as session:
+        state = await service.load_state(session)
+    case = next((c for c in state["cases"] if c["id"] == row_id), None)
+    if case is None:
+        raise HTTPException(404, f"Case row {row_id} not found.")
+    return {"canEdit": _registration_edit_denial(case, state, user) is None}
+
+
+@app.put("/api/cases/{row_id}/registration")
+async def save_case_registration(row_id: str, b: RegistrationEditIn, user: LoggedIn) -> dict:
+    """v3 Phase-57（领导 2026-12-14）：buyer 改还没定下来的案例的登记信息（供应商、价格、摊销……），不改决议。
+
+    走 Edit Case 同一套校验与合并；决议、会议讨论、待办、链接、级别沿用原值，级别只按改过的 Lifetime Spend 重算。"""
+    async with SessionLocal() as session, _write_lock:
+        state = await service.load_state(session)
+        case = next((c for c in state["cases"] if c["id"] == row_id), None)
+        if case is None:
+            raise HTTPException(404, f"Case row {row_id} not found.")
+        if denial := _registration_edit_denial(case, state, user):
+            raise HTTPException(403, denial)
+        edit = logic.registration_edit(case, b.model_dump())
+        edit["decisionLevel"] = logic.edit_decision_level(case, edit, admin_choice=False)
+        candidate = _edit_candidate(case, edit, b, registration=True)
+        case.clear()
+        case.update(candidate)
         await service.upsert_case(session, case)
         await session.commit()
         return {"ok": True, "case": case, "snapshot": service.snapshot(state)}

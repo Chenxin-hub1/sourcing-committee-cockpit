@@ -321,6 +321,30 @@ class FeedbackIn(In):
     text: LongText = ""
 
 
+class RegistrationEditIn(CommercialIn):
+    """v3 Phase-57：登记本人（及经理 / 管理员）改 Pending 案例的登记信息。
+
+    只有登记页上的字段：零件行（件价 / 模具费 / 产量、项目 / 类型 / 供应商）、bundle 金额、Region、Family、Cluster、
+    Parent PF、Part Family Code、Presenter 和商务字段。决议、会议讨论、待办、演示 / 结案链接、改周、手选级别都不在这里
+    （请求里带了也被丢掉，服务端沿用案例原值）。Commodity 不在登记页上，不改。"""
+
+    partNumbers: Annotated[PartNumbers, Field(min_length=1)]
+    peakYearSpend: Spend | None = None
+    lifetimeSpend: Spend | None = None
+    region: Region = ""
+    family: Text = ""
+    cluster: Annotated[str, AfterValidator(_single_line), StringConstraints(strip_whitespace=True, max_length=120)] = ""
+    parentPF: Text = ""
+    partFamilyCode: Text = ""
+    # 与编辑页同长度上限：经理在 Edit Case 里存过更长的 Presenter，提交人照原样带回来也能保存
+    presenter: Text = ""
+
+    @field_validator("partNumbers")
+    @classmethod
+    def _complete_part_numbers(cls, parts: list[PartNumberIn]) -> list[PartNumberIn]:
+        return CaseEditIn._complete_part_numbers(parts)
+
+
 class CaseCommentsIn(In):
     """v3 Phase-31：Case Comments（背景说明）单独保存。"""
 

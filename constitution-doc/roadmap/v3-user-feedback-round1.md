@@ -563,3 +563,17 @@ Description: 领导 2026-12-09（截图：Dashboard 的 Cases by Cluster 打勾�
 验证（2026-12-09）：前端回归 74（Dashboard 那条加断言：Cases by Region 还在，没有 Commodity 卡片和 `.commodity-grid`）、滚动回归 17。pytest / ruff 未跑（没有改 Python）。
 
 Spec: non-spec
+
+## Phase-57: Buyer 可改登记信息（Edit Registration）
+
+Status: `awaiting-acceptance`
+
+Description: 领导 2026-12-14（Teams 截图）："我们有case注册了，但还没awarded；现在amortization的plan有变化，但是buyer 不能edit registeration；能不能把这个功能给大到家，就是比如case registeration相关的信息, 比如供应商，价格，amortization这些他们还可以改；不是让他们改sourcing 状态，只改registeration信息"。此前只有 Manager / Sourcing admin 能用 Edit Case。用户同日定（按默认值）：登记这个案例的本人、Manager、Sourcing admin 可改；只在 PENDING 时可改；范围为登记页上的字段；决议、Committee Discussion、Follow-ups、改周、手选 Decision Level 不开放。
+
+实现（2026-12-14）：案例详情页右上角 "✎ Edit Registration"（`editRegistrationSlotHtml`）：只给普通 User 显示（经理 / 管理员用 Edit Case），且只在 Pending、最近一次登场时才去问服务端 `GET /api/cases/{id}/registration/access`（同 Case Comments：页面拿不到提交人邮箱，按"账号 + 案例行"记一次，答"能"后只换按钮位置）。点了用 Edit Case 同一份表单（`openCaseEditor(scope)`，原 editCaseBtn 的建缓冲区代码提出来共用），`state.editScope==='registration'` 时：零件行、bundle 金额、Region、Family、Cluster（已选 Commodity 时跟着它、锁定）、Parent PF、Part Family Code、Presenter、商务字段可改；Decision Level 只显示（按 Lifetime Spend 自动跟）；决议、演示链接、Commodity、结案链接 / 文件、改周、会议讨论、待办都按只读显示；头部徽标 "Editing registration"；商务卡片下方 "Save Registration / Cancel" 并写明决议、讨论、待办不变。保存 `PUT /api/cases/{id}/registration`（`RegistrationEditIn`，只有登记字段，带了别的被丢掉）：`_registration_edit_denial` 先查人（登记本人现查登记单 / 经理 / 管理员，复用 `_may_edit_comments`）再查时机（`logic.registration_edit_block`：非 Pending → "only be changed while the case is Pending"；不是最近一次登场 → 去打开最近那次），`logic.registration_edit` 把决议、讨论、待办、链接、Lead time、级别补成案例原值、commodity 不动，级别按 `edit_decision_level(admin_choice=False)` 只在 Lifetime Spend 改了时重算，再走与 Edit Case 共用的 `_edit_candidate`（从 save_case 提出来：三条编辑规则 + Commodity + 商务门槛，一次列全、不通过不落库）。manager-quick-start 权限表与说明同步。
+
+验证（2026-12-14）：pytest 692（新增 tests/test_phase57.py 5 项：提交人改供应商 / 落地价 / 摊销 / 金额，级别重算为 Level 2、摊销单价重算，硬塞的决议 / 讨论 / 待办 / 链接 / 级别 / 改周 / Commodity 都不认；别人 403、未登录 401、管理员可改、404；Approved 后提交人与管理员都 403；Region 空 + BPG No + 缺 CQA 理由一次列全且不落库、零件行为空 422；只有最近一次 Pending 登场可改）、前端回归 75（新增 1 条：User 看到按钮并只问一次、只读区块与可改字段、Cluster 跟 Commodity 锁定、422 问题显示且输入保留、保存载荷只有登记字段、已定案例不问不显示、别人的案例无按钮、经理只有 Edit Case）、滚动回归 17、ruff；临时实例 8063（空库，buyer 登记 2 行零件、admin 确认）实物：buyer 打开 Edit Registration（截图 `.playwright-mcp/phase57-edit-registration.png`），改第 1 行供应商与落地价 1.05、Lifetime 1,600,000、摊销 36,000、FRA Yes，保存后 Level 2、摊销单价 0.3、决议仍 PENDING。
+
+审查修复（2026-12-14）：① 改完的登记仍须合格——此前走编辑页较宽的商务门槛，buyer 能把四个价格、Tooling Payment 清空，把 bundle 金额改成 0 存下；改为 `logic.registration_edit_problems`（代替 `commercial_state_problems`，经 `_edit_candidate(registration=True)`）：金额按录入原币须大于 0，价格、Tooling Payment、BPG / FRA 答案与 CQA 理由同提交页 `commercial_problems`（每条只报一次）。② 行上清空的项目 / 类型 / 供应商会被补成案例汇总值（"A, B"）存下——按请求原样跑 `bundle_rows_error`。③ Cluster 能存任意文字——只认清单里的或案例原值。④ 经理在 Edit Case 里存过超过 80 字的 Presenter 时提交人什么都存不了——Presenter 上限同编辑页。⑤ 编辑页数字框（Edit Case 同样受影响，原有问题）写成 "120,000" / "1,600,000" 时 `Number()` 得 NaN，发出去变成 null / 0，原值被悄悄清掉——改为原样留在框里，保存前列出（`wholeOrText`、`editNumberProblems`），两个保存按钮都查。⑥ Cluster 提示里的 Commodity 名转义。已知限制（同其他同时编辑）：buyer 打开编辑页后经理改了登记字段，buyer 再保存会用旧值覆盖（决议、讨论、待办不受影响，保存时以库里为准）。pytest 新增 3 项（共 695）、前端回归新增 1 条（共 76，User 与 Manager 两个编辑页都查）、滚动回归 17、ruff。
+
+Spec: non-spec

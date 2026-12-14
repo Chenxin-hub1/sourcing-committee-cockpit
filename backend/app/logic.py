@@ -967,6 +967,55 @@ def apply_case_edit(c: dict, b: dict, commercial: dict | None = None) -> None:
     c["actionStatus"] = rollup_action_status(c["followUps"])
 
 
+# v3 Phase-57：登记信息编辑不碰的字段 —— 会议的结果与 Edit Case 专有的，一律沿用案例原值
+REGISTRATION_KEPT_KEYS = ("meetingDecision", "committeeDiscussion", "sourcingPresentationLink", "finalDocLink",
+                          "followUps", "leadTime", "decisionLevel")
+
+
+def registration_edit_block(case: dict, cases: list[dict]) -> str | None:
+    """v3 Phase-57：这条记录现在能不能改登记信息（与谁来改无关）；能改返回 None，否则返回原因（页面直接显示）。
+
+    用户 2026-12-14 定：只在 Pending（还没上会定下来）时可改；只改这个案例最近的一次登场，旧的会议记录不动。"""
+    if case.get("meetingDecision") != "PENDING":
+        return ("The registration details can only be changed while the case is Pending — "
+                "ask a Manager or the Sourcing admin.")
+    if not latest_appearance(case, cases):
+        return "Only the latest meeting record of this case can be changed — open the latest one in the Case Lifecycle."
+    return None
+
+
+def registration_edit_problems(case: dict, edit: dict, merged: dict) -> list[str]:
+    """v3 Phase-57：登记信息改完还得是一份合格的登记 —— 与提交页同样的门槛（代替编辑页较宽的 commercial_state_problems）。
+
+    bundle 金额按录入的原币判断须大于 0（小额外币折成欧元可能取整为 0）；四个价格、Tooling Payment、BPG / FRA 答案与
+    CQA 理由按合并后的案例判断（文案同提交页）。不查的：编辑页本来就有的 Region（case_edit_problems）、登记单上的筛查问题。"""
+    out: list[str] = []
+    # 行上的项目 / 类型 / 供应商按请求原样查：留空会被 apply_case_edit 补成案例的汇总值（"A, B"），不能放过（审查发现）
+    if rows_error := bundle_rows_error(edit.get("partNumbers") or []):
+        out.append(rows_error)
+    # Cluster 只能选清单里的，或保留案例原来的值（同 Commodity 的规则）；已选 Commodity 时 Cluster 跟着它，请求值不起作用
+    cluster = edit.get("cluster") or ""
+    if cluster and cluster not in commodities.CLUSTERS and cluster != (case.get("cluster") or ""):
+        out.append("Choose the Cluster from the list.")
+    peak_in, life_in = edit_spend_inputs(case, edit)
+    if peak_in <= 0 or life_in <= 0:
+        out.append("⚠ Please enter the bundle Peak Year Spend and Lifetime Spend (the total for all part numbers) — "
+                   "both must be greater than 0.")
+    life_eur = int(merged.get("lifetimeSpend") or 0) if merged.get("spendCurrency") == "EUR" else None
+    return out + commercial_problems({**merged, "partNumbers": part_number_lines(merged)}, life_eur)
+
+
+def registration_edit(case: dict, b: dict) -> dict:
+    """v3 Phase-57：把登记信息请求补成一份完整的编辑（同 Edit Case 的格式），交给同一套校验与合并。
+
+    REGISTRATION_KEPT_KEYS 取案例原值；commodity 为 None（原值不动，Cluster 仍跟着已选的 Commodity）。"""
+    edit = deepcopy(b)
+    for key in REGISTRATION_KEPT_KEYS:
+        edit[key] = deepcopy(case.get(key)) or ([] if key == "followUps" else "")
+    edit["commodity"] = None
+    return edit
+
+
 def commodity_problem(c: dict, commodity: str | None) -> str | None:
     """v3 Phase-37：编辑页只能选规范清单里的 Commodity、留空，或保留案例原来的值（导入时认不出的 "SO02" 之类）。"""
     if commodity is None or commodity in ("", c.get("commodity") or "") or commodities.cluster_of(commodity):

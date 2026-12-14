@@ -2433,6 +2433,118 @@ try{
     await admin.context.close();
   });
 
+  // v3 Phase-57：领导 2026-12-14 "buyer 不能 edit registration"——登记本人改 Pending 案例的登记信息，不改决议、讨论、待办
+  await test('The submitter edits the registration details of a Pending case without touching the decision (v3 Phase-57)', async()=>{
+    let seeded = null, canEdit = true, reply = null;
+    const asked = [], sent = [];
+    const api = async(route,path)=>{
+      if(path==='/api/cases/C-TEST/comments/access'){ await route.fulfill({json:{canEdit:false}}); return true; }
+      if(path==='/api/cases/C-TEST/registration/access'){ asked.push(path); await route.fulfill({json:{canEdit}}); return true; }
+      if(path!=='/api/cases/C-TEST/registration') return false;
+      const body = route.request().postDataJSON();
+      sent.push({method:route.request().method(), body});
+      if(reply) await route.fulfill(reply);
+      else await route.fulfill({json:{ok:true, snapshot:{...empty, cases:[{...seeded, presenter:body.presenter, amortizationTotal:body.amortizationTotal}]}}});
+      return true;
+    };
+    const task = {id:'FU-1', task:'1. Update the amortization plan', responsible:'Anna', dueDate:'2027-01-15', status:'Open', tags:[], notifyEmail:'anna@example.com'};
+    const mine = await fixture({user:'user', api});
+    await mine.page.evaluate(()=>applySnapshot({commodityOptions:[{cluster:'Metal', commodity:'ST Stamping'}]}));
+    seeded = await seed(mine.page, {committeeDiscussion:'Discussed once', followUps:[task], actionStatus:'Open', commodity:'ST Stamping', amortizationTotal:'30000'});
+    await mine.page.evaluate(()=>goToDetail('SWAT-TEST'));
+    assert.equal(await mine.page.locator('#editCaseBtn').count(), 0);
+    await mine.page.locator('#editRegBtn').click();  // 服务端答"能"之后按钮才出现
+    assert.match(await mine.page.locator('.detail-header').innerText(), /Editing registration/);
+    // 登记字段可改；决议、演示链接、讨论、待办、Commodity、结案链接、改周都不出现编辑框
+    for(const id of ['editBundleLife','editPresenter','editAmortizationTotal','editBpgAvailable','editCluster']) assert.equal(await mine.page.locator('#'+id).count(), 1, id);
+    for(const id of ['editDecision','editPresentationLink','editDiscussion','editCommodity','editFinalDocLink','editMeetingDate','editFuTask_0','addTaskBtn','saveCaseBtn'])
+      assert.equal(await mine.page.locator('#'+id).count(), 0, id);
+    assert.equal(await mine.page.locator('#editCluster').isDisabled(), true);  // Cluster 跟着已选的 Commodity
+    assert.match(await mine.page.locator('#app').innerText(), /Discussed once[\s\S]*1\. Update the amortization plan/);
+    assert.equal(await mine.page.evaluate(()=>canRefresh()), false);
+
+    // 服务端拒绝：问题列在保存按钮上方，编辑框里的内容还在
+    reply = {status:422, json:{detail:'⚠ Please provide a justification when the price is not below CQA.'}};
+    await mine.page.locator('#editAmortizationTotal').fill('36000');
+    await mine.page.locator('#editPresenter').fill('Colleague');
+    await mine.page.locator('#saveRegBtn').click();
+    await mine.page.locator('.block-warning').waitFor();
+    assert.match(await mine.page.locator('.block-warning').innerText(), /justification/);
+    assert.equal(await mine.page.locator('#editAmortizationTotal').inputValue(), '36000');
+
+    reply = null;
+    await mine.page.locator('#saveRegBtn').click();
+    await mine.page.waitForFunction(()=>!document.getElementById('saveRegBtn'));
+    const {method, body} = sent.at(-1);
+    assert.equal(method, 'PUT');
+    assert.deepEqual([body.presenter, body.amortizationTotal, body.partNumbers.length, body.region], ['Colleague', '36000', 1, 'AP']);
+    for(const key of ['meetingDecision','committeeDiscussion','followUps','decisionLevel','sourcingPresentationLink','finalDocLink','meetingDate','commodity'])
+      assert.ok(!(key in body), key);
+    assert.ok(body.partNumbers.every(r=>!('_ok' in r)));
+    assert.equal(await mine.page.evaluate(()=>state.detailEditMode), false);
+    assert.match(await mine.page.locator('#app').innerText(), /Colleague/);
+    assert.equal(asked.length, 1);  // 同一账号同一案例只问一次
+    await mine.context.close();
+
+    // 定下来的案例：不问服务端、没有按钮
+    const decided = await fixture({user:'user', api});
+    asked.length = 0;
+    await seed(decided.page, {meetingDecision:'APPROVED'});
+    await decided.page.evaluate(()=>goToDetail('SWAT-TEST'));
+    assert.equal(await decided.page.locator('#editRegBtn').count(), 0);
+    assert.deepEqual(asked, []);
+    await decided.context.close();
+
+    // 别人登记的案例：服务端答"不能"，没有按钮
+    canEdit = false;
+    const other = await fixture({user:'user', api});
+    await seed(other.page);
+    await other.page.evaluate(()=>goToDetail('SWAT-TEST'));
+    await other.page.waitForFunction(()=>Object.values(registrationAccess).includes(false));
+    assert.equal(await other.page.locator('#editRegBtn').count(), 0);
+    await other.context.close();
+
+    // 经理用 Edit Case（全部字段），不显示 Edit Registration、也不问
+    asked.length = 0;
+    const manager = await fixture({user:'manager', api});
+    await seed(manager.page);
+    await manager.page.evaluate(()=>goToDetail('SWAT-TEST'));
+    assert.equal(await manager.page.locator('#editRegBtn').count(), 0);
+    await manager.page.locator('#editCaseBtn').click();
+    assert.match(await manager.page.locator('.detail-header').innerText(), /Editing \(Admin\)/);
+    assert.equal(await manager.page.locator('#editDecision').count(), 1);
+    assert.equal(await manager.page.locator('#saveRegBtn').count(), 0);
+    assert.deepEqual(asked, []);
+    await manager.context.close();
+  });
+
+  // v3 Phase-57 审查：编辑页数字框写成 "120,000" 以前变成 NaN → null / 0，原值被悄悄清掉；现在原样留着、保存前列出来
+  await test('Edit forms keep numbers they cannot read and list them instead of clearing the value (v3 Phase-57)', async()=>{
+    for(const [user, openId, saveId] of [['user','editRegBtn','saveRegBtn'], ['manager','editCaseBtn','saveCaseBtn']]){
+      const sent = [];
+      const {page, context} = await fixture({user, api:async(route,path)=>{
+        if(path.endsWith('/access')){ await route.fulfill({json:{canEdit:true}}); return true; }
+        if(path==='/api/cases/C-TEST/registration' || path==='/api/cases/C-TEST'){ sent.push(path); await route.fulfill({status:500, json:{detail:'should not be sent'}}); return true; }
+        return false;
+      }});
+      await seed(page, {amortizationPcs:100000, lifetimeSpend:585302, peakYearSpend:96889});
+      await page.evaluate(()=>goToDetail('SWAT-TEST'));
+      await page.locator('#'+openId).click();
+      await page.locator('#editAmortizationPcs').fill('120,000');
+      await page.locator('#editBundleLife').fill('1,600,000');
+      await page.locator('#editAmortizationTotal').fill('36.000,50');
+      await page.locator('#'+saveId).click();
+      await page.locator('.block-warning').waitFor();
+      const warning = await page.locator('.block-warning').innerText();
+      for(const label of ['Bundle Lifetime Spend', 'Amortization pieces', 'Amortization total']) assert.match(warning, new RegExp(label), user+': '+label);
+      assert.doesNotMatch(warning, /Bundle Peak Year Spend/);  // 没动过的数字照常
+      assert.equal(await page.locator('#editAmortizationPcs').inputValue(), '120,000');  // 留在框里给人改
+      assert.equal(await page.locator('#editBundleLife').inputValue(), '1,600,000');
+      assert.deepEqual(sent, [], user);
+      await context.close();
+    }
+  });
+
   // ===== v3 Phase-40：领导 2026-10-29 "follow up actions 可不可以更突出 task，也表格化一下"，"大部分都是显示邮箱地址去了" =====
   await test('Case detail lists follow-ups as a compact table in minutes order; a row expands to the reminder, notes and feedback', async()=>{
     const fb = {id:'FB-1', when:'Oct 28, 9:00 AM', by:'Test owner', text:'QAF received for EU and NA', files:[], status:'pending', notify:{to:'npi@zf.com', result:'sent'}, decision:null};

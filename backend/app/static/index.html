@@ -1284,6 +1284,7 @@ const state = {
   presentationLibrary:null, // 服务器演示文件库（案例页下拉框，经理及以上）
   presentationLibraryAt:0,
   detailEditMode:false,
+  editScope:'case',  // v3 Phase-57：'case' = Edit Case（经理 / 管理员）；'registration' = 只改登记信息（登记本人）
   editBuffer:null,
 };
 const REMINDED = new Set(); // session-only: which follow-ups have had a reminder sent
@@ -4157,6 +4158,86 @@ function caseCommentsCardHtml(c){
         ${body}
       </div>`;
 }
+// v3 Phase-57：Edit Registration —— 登记本人改 Pending 案例的登记信息（供应商、价格、摊销……），不改决议。
+// 经理 / 管理员用 Edit Case，不显示这个按钮。能不能改问服务端（查登记单，同 Case Comments）；页面先按决议与是否最近一次登场筛掉
+const registrationAccess = {};  // 'email|rowId' → true / false；没有这个键 = 还没问
+const EDIT_REG_BTN = `<button class="btn-secondary" id="editRegBtn" title="Change the registration details (supplier, prices, amortization …) while the case is Pending">✎ Edit Registration</button>`;
+function canEditRegistration(c, latest){
+  if(!state.user || state.user.mustChangePassword || state.isAdmin || !latest || c.meetingDecision!=='PENDING') return false;
+  const key = state.user.email+'|'+c.id;
+  if(!(key in registrationAccess)) loadRegistrationAccess(c.id, key);
+  return registrationAccess[key]===true;
+}
+function editRegistrationSlotHtml(c, latest){
+  return `<span id="editRegSlot" data-row="${escapeAttr(c.id)}">${canEditRegistration(c, latest) ? EDIT_REG_BTN : ''}</span>`;
+}
+async function loadRegistrationAccess(rowId, key){
+  registrationAccess[key] = false;  // 先占位，避免重复请求；问到之前不显示按钮
+  try{ registrationAccess[key] = !!(await API.get(`/api/cases/${encodeURIComponent(rowId)}/registration/access`)).canEdit; }
+  catch(e){ delete registrationAccess[key]; return; }  // 网络失败：下次画页面时再问
+  // 只换掉按钮的位置，不重画整页，页面上别处正在输入的内容（如 Case Comments）不受影响
+  const slot = document.getElementById('editRegSlot');
+  if(registrationAccess[key] && slot && slot.dataset.row===rowId){ slot.innerHTML = EDIT_REG_BTN; wireEditRegistration(); }
+}
+function wireEditRegistration(){
+  const btn = document.getElementById('editRegBtn');
+  if(btn) btn.onclick = ()=> openCaseEditor('registration');
+}
+// 编辑页的数字框是文本框：写不成数字的（如 "120,000"、"1.6 Mio"）原样留在框里，保存前列出来 ——
+// 以前 Number() 得到 NaN，发出去变成 null / 0，原来的值被悄悄清掉（Phase-57 审查发现，Edit Case 同样受影响）
+function wholeOrText(raw, empty){ const t = String(raw).trim(); return t==='' ? empty : /^\d+$/.test(t) ? Number(t) : t; }
+const EDIT_WHOLE_NUMBERS = {peakYearSpend:'Bundle Peak Year Spend', lifetimeSpend:'Bundle Lifetime Spend', fotLeadTimeWeeks:'FOT lead time',
+  ppapLeadTimeWeeks:'PPAP lead time', amortizationPcs:'Amortization pieces', annualCapacity:'Annual capacity', lifetimeCapacity:'Lifetime capacity'};
+function editNumberProblems(b){
+  const out = Object.entries(EDIT_WHOLE_NUMBERS).filter(([k])=>typeof b[k]==='string')
+    .map(([,label])=>`${label}: enter a whole number without separators or units (e.g. 120000).`);
+  const amo = b.amortizationTotal;
+  if(typeof amo==='string' && amo.trim()!=='' && !/^\d+(\.\d+)?$/.test(amo.trim()))
+    out.push('Amortization total: enter a number without separators or units (e.g. 36000 or 36000.50).');
+  return out;
+}
+// 打开案例编辑：scope = 'case'（Edit Case，经理 / 管理员）或 'registration'（v3 Phase-57，只改登记信息）
+// 两种共用同一份 editBuffer 与表单；'registration' 时页面只显示登记字段可改，保存走 /registration（服务端只认登记字段）
+function openCaseEditor(scope){
+  const hist = historyFor(state.selectedSwatId);
+  const idx = Math.min(state.selectedEntryIndex, hist.length-1);
+  const c = hist[idx];
+  state.editBuffer = {
+    // 外币折算来的案例按原币编辑；服务端保存时用提交时记录的汇率重新折算
+    partNumbers: partNumberLines(c).map(p=>{
+      // v3 Phase-15：项目 / 类型 / 供应商按零件行（旧多零件案例的行上没有 → 用案例级值预填）
+      const row = {partNumber:p.partNumber, partDescription:p.partDescription,
+        project: p.project||c.project||'', sourcingType: p.sourcingType||c.sourcingType||'', recommendedSupplier: p.recommendedSupplier||c.recommendedSupplier||''};
+      // 件价 / 模具费按录入币种编辑（外币折算来的用原币值）；服务端按案例记录的汇率重新折算
+      ROW_MONEY_KEYS.forEach(k=>{ const v = isConverted(c) && p[k+'Entered']!==undefined && p[k+'Entered']!==null ? p[k+'Entered'] : p[k]; row[k] = (v===undefined||v===null) ? null : v; });
+      ROW_INT_KEYS.forEach(k=>{ row[k] = (p[k]===undefined||p[k]===null) ? null : p[k]; });
+      // v3 Phase-30：原有数字记为已确认写法 —— 没改过的 1.125 不会被当成"可能是千分位"拦下
+      row._ok = Object.fromEntries([...ROW_MONEY_KEYS, ...ROW_INT_KEYS].filter(k=>row[k]!==null).map(k=>[k, String(row[k])]));
+      return row;
+    }),
+    // bundle 金额按录入币种编辑（外币折算来的用原币值）；服务端按案例记录的汇率重新折算
+    peakYearSpend: isConverted(c) && c.peakYearSpendEntered!==undefined ? c.peakYearSpendEntered : (c.peakYearSpend||0),
+    lifetimeSpend: isConverted(c) && c.lifetimeSpendEntered!==undefined ? c.lifetimeSpendEntered : (c.lifetimeSpend||0),
+    region:c.region, family:c.family,
+    cluster:c.cluster, commodity:c.commodity||'', parentPF:c.parentPF, partFamilyCode:c.partFamilyCode,
+    presenter:c.presenter, decisionLevel:c.decisionLevel,
+    leadTime:c.leadTime,
+    committeeDiscussion:c.committeeDiscussion, meetingDecision:c.meetingDecision,
+    sourcingPresentationLink:c.sourcingPresentationLink||'',
+    finalDocLink:c.finalDocLink||'',
+    followUps: JSON.parse(JSON.stringify(c.followUps||[])),
+    meetingDate: c.meetingDateISO || '',  // v3 Phase-19：管理员可改周
+  };
+  // 商务字段按录入币种编辑（外币折算来的用原币值）；服务端保存时按案例记录的汇率重新折算
+  COMMERCIAL_MONEY_KEYS.forEach(k=>{ const v = isConverted(c) && c[k+'Entered']!==undefined ? c[k+'Entered'] : c[k]; state.editBuffer[k] = (v===undefined||v===null) ? null : v; });
+  COMMERCIAL_TEXT_KEYS.forEach(k=>{ state.editBuffer[k] = c[k] || ''; });
+  COMMERCIAL_INT_KEYS.forEach(k=>{ state.editBuffer[k] = (c[k]===undefined||c[k]===null) ? null : c[k]; });
+  state.editScope = scope;
+  state.editError = null;
+  state.detailEditMode = true;
+  render();
+}
+
 /* ---------- v3 Phase-53：拆分案例 ----------
    领导 2026-11-23：8 个零件号里 EU 的 6 个先批、NA 的 2 个留 Pending 等更新再决定。经理在最新一次登场上勾选零件号，
    拆成同一周的新案例（编号原号加后缀，用户定），Pending；两边的金额由经理填（按案例原币），待办和文件留在原案例。 */
@@ -4341,6 +4422,7 @@ function renderDetail(){
   const decColor = decClass==='approved'?'var(--green)':decClass==='rejected'?'var(--red)':decClass==='pending'?'#3E5A9C':'var(--amber)';
   const decBg = decClass==='approved'?'var(--green-tint)':decClass==='rejected'?'var(--red-tint)':decClass==='pending'?'#E8EDF7':'var(--amber-tint)';
   const editing = state.detailEditMode;
+  const regOnly = editing && state.editScope==='registration';  // v3 Phase-57：决议、讨论、待办、链接保持只读
   const b = editing ? state.editBuffer : null;
   const ef = (id,val)=> `<input class="edit-input" id="${id}" value="${escapeAttr(val)}"/>`;
   const eta = (id,val)=> `<textarea class="edit-input" id="${id}" style="min-height:70px;">${esc(val)}</textarea>`;
@@ -4368,17 +4450,17 @@ function renderDetail(){
         <span class="mono">${caseWeekLabel(c)} · ${esc(caseDateLabel(c))} · Case #${c.caseNumber} · ${esc(c.decisionLevel)}</span>
       </div>
       ${splitInfoHtml(c)}
-      ${(editing && state.isSysAdmin) ? `<div class="week-move" style="margin-top:8px;">
+      ${(editing && !regOnly && state.isSysAdmin) ? `<div class="week-move" style="margin-top:8px;">
         <label for="editMeetingDate" style="font-size:12px;color:var(--ink-soft);font-weight:600;">Committee week (Sourcing admin)</label>
         <input type="date" class="edit-input" id="editMeetingDate" value="${escapeAttr(b.meetingDate||'')}"/>
         <span class="mono" id="editMeetingWeek" style="font-size:12px;">${esc(meetingWeekPreview(b.meetingDate, c))}</span>
       </div>` : ''}
     </div>
     <div style="display:flex;align-items:center;gap:10px;">
-      ${editing ? `<span class="badge pending">Editing (Admin)</span>` : `
+      ${editing ? `<span class="badge pending">${regOnly ? 'Editing registration' : 'Editing (Admin)'}</span>` : `
         <div class="decision-pill" style="background:${decBg};color:${decColor};">${esc(c.meetingDecision)}</div>
         ${bringBackButtonHtml(c, idx===hist.length-1)}
-        ${state.isAdmin ? `<button class="btn-secondary" id="editCaseBtn">✎ Edit Case</button>` : ''}
+        ${state.isAdmin ? `<button class="btn-secondary" id="editCaseBtn">✎ Edit Case</button>` : editRegistrationSlotHtml(c, idx===hist.length-1)}
         ${(state.isAdmin && idx===hist.length-1 && (c.partNumbers||[]).length>1 && state.splitOpenId!==c.id) ? `<button class="btn-secondary" id="splitCaseBtn" title="Move some of the part numbers to a separate case (e.g. the NA ones that stay Pending)">Split case</button>` : ''}
         ${state.isAdmin ? (state.pendingDeleteId===c.swatId
             ? `<span class="confirm-inline">${(n=>`Delete this case${n ? ` and its ${n} attached file${n===1?'':'s'}` : ''}?`)(caseAttachmentCount(c.swatId))} <button class="btn-danger-sm" data-delete-confirm="${escapeAttr(c.swatId)}">Yes, delete</button><button class="btn-secondary" style="padding:4px 9px;font-size:11px;" data-delete-cancel="1">No</button></span>`
@@ -4390,7 +4472,7 @@ function renderDetail(){
   ${(!editing && state.splitOpenId===c.id) ? splitPanelHtml(c) : ''}
 
   <div class="status-row">
-    ${editing ? `
+    ${(editing && !regOnly) ? `
     <div class="status-tile"><div class="k">Sourcing Decision</div><select class="edit-input" id="editDecision">${DECISION_OPTIONS.map(o=>`<option value="${o.v}" ${b.meetingDecision===o.v?'selected':''}>${o.l}</option>`).join('')}</select></div>
     <div class="status-tile" style="flex:2;"><div class="k">Sourcing Presentation Link ${(b.meetingDecision!=='PENDING' && b.decisionLevel!=='Level 4' && !(c.files&&c.files.length))?'*':''}${fieldTip('A decision other than Pending needs this link, or a presentation file added under Sourcing Presentation Files below. Not required for Level 4 cases.')}</div>${ef('editPresentationLink', b.sourcingPresentationLink||'')}${(c.files&&c.files.length) ? `<div style="font-size:10px;color:var(--ink-faint);margin-top:4px;">Optional — ${c.files.length} file${c.files.length===1?'':'s'} attached below</div>` : ''}</div>
     <div class="status-tile"><div class="k">Action Status${fieldTip(noActionYet(b) ? 'Blank until a Sourcing Decision is recorded or a follow-up task is added.' : 'Computed from the task statuses below.')}</div>${noActionYet(b) ? '<span class="no-action-txt">—</span>' : actionCell(rolledUpStatus)}</div>
@@ -4446,8 +4528,8 @@ function renderDetail(){
         <div class="form-grid">
           <div class="form-field"><label>Region (select all that apply)</label>${regionChecks('editRegion', b.region)}</div>
           <div class="form-field"><label>Product Family</label>${esel('editFamily', b.family, uniq([...FAMILY_OPTIONS, b.family].filter(Boolean)))}</div>
-          <div class="form-field"><label>Commodity${fieldTip('Choose from the list; the Cluster follows the Commodity. A value from an imported Excel that is not in the list stays until you choose another one.')}</label>${commoditySelectHtml(b.commodity)}</div>
-          <div class="form-field"><label>Cluster</label><select class="edit-input" id="editCluster" ${clusterOfCommodity(b.commodity)?'disabled':''}>${uniq([...CLUSTERS, b.cluster]).map(o=>`<option ${b.cluster===o?'selected':''}>${esc(o)}</option>`).join('')}</select></div>
+          ${regOnly ? '' : `<div class="form-field"><label>Commodity${fieldTip('Choose from the list; the Cluster follows the Commodity. A value from an imported Excel that is not in the list stays until you choose another one.')}</label>${commoditySelectHtml(b.commodity)}</div>`}
+          <div class="form-field"><label>Cluster${(regOnly && clusterOfCommodity(b.commodity)) ? fieldTip(`Follows the Commodity (${esc(b.commodity)}) — ask a Manager to change it.`) : ''}</label><select class="edit-input" id="editCluster" ${clusterOfCommodity(b.commodity)?'disabled':''}>${uniq([...CLUSTERS, b.cluster]).map(o=>`<option ${b.cluster===o?'selected':''}>${esc(o)}</option>`).join('')}</select></div>
           <div class="form-field"><label>Parent PF</label>${ef('editParentPF', b.parentPF)}</div>
           <div class="form-field"><label>Part Family Code</label>${ef('editPartFamilyCode', b.partFamilyCode)}</div>
           <div class="form-field"><label>Presenter</label>${ef('editPresenter', b.presenter)}</div>
@@ -4457,7 +4539,7 @@ function renderDetail(){
             <select class="edit-input" id="editDecisionLevel" ${state.isSysAdmin?'':'disabled'}>${(b.decisionLevel && c.decisionLevel ? [] : ['']).concat(DECISION_LEVELS)
               .map(o=>`<option value="${o}" ${b.decisionLevel===o?'selected':''}>${o||'—'}</option>`).join('')}</select>
             <div class="fx-hint" id="editLevelHint">${esc(editLevelHintText(c, b.lifetimeSpend, b.decisionLevel))}</div></div>
-          <div class="form-field span2">
+          ${regOnly ? '' : `<div class="form-field span2">
             <label>Final PPT / Supporting Document Link ${closingTasksClosesCase(b.meetingDecision) && rollupActionStatus(b.followUps)==='Closed' && !hasFinalFilesForEdit(c, b.followUps)?'*':''}${fieldTip('Required once every follow-up action is Closed (that closes the case): paste the SharePoint / OneDrive link, or attach the file below (PowerPoint, PDF, Excel, Word or Outlook email .msg / .eml — e.g. the meeting minutes or the email confirming the closure).')}</label>
             ${ef('editFinalDocLink', b.finalDocLink||'')}
             <div class="final-files">
@@ -4466,7 +4548,7 @@ function renderDetail(){
               <div class="final-files-add"><span class="fb-meta">or</span><button type="button" class="remind-btn" id="finalFileAdd">Attach file…</button>
                 <input type="file" id="finalFileInput" multiple hidden accept="${FEEDBACK_EXTENSIONS.join(',')}"/><span class="fb-meta" id="finalFileMsg"></span></div>
             </div>
-          </div>
+          </div>`}
         </div>
         ` : `
         <div class="info-grid">
@@ -4521,8 +4603,19 @@ function renderDetail(){
         ` : `<div style="color:var(--ink-faint);font-size:12.5px;">Not provided at registration (registered before the commercial fields were added). Admins can add them with Edit Case.</div>`}
       </div>
 
+      ${regOnly ? `
       <div class="card section-card">
-        <h3>Sourcing Presentation Files${editing ? infoTip('Files are saved as soon as you add or remove them — your other changes stay in the form until you press Save Changes. A file here counts as the Sourcing Presentation.') : ''}</h3>
+        <div style="font-size:12.5px;color:var(--ink-soft);">Only the registration details above are saved. The Sourcing Decision, the Committee Discussion and the follow-up actions stay as they are.</div>
+        ${state.editError ? `<div class="block-warning" style="display:block;margin-top:14px;">${problemListHtml(state.editError.split('\n'), 'before saving')}</div>` : ''}
+        <div class="form-actions">
+          <button class="btn-primary" id="saveRegBtn">Save Registration</button>
+          <button class="btn-secondary" id="cancelEditBtn">Cancel</button>
+        </div>
+      </div>
+      ` : ''}
+
+      <div class="card section-card">
+        <h3>Sourcing Presentation Files${(editing && !regOnly) ? infoTip('Files are saved as soon as you add or remove them — your other changes stay in the form until you press Save Changes. A file here counts as the Sourcing Presentation.') : ''}</h3>
         ${(c.files&&c.files.length) ? filesListHtml(c.files, state.isAdmin) : `<div style="color:var(--ink-faint);font-size:12.5px;">No files uploaded for this registration.</div>`}
         ${state.isAdmin ? `<div class="form-actions" style="margin-top:10px;">
           <button type="button" class="btn-secondary" id="caseFileAdd">Add files</button>
@@ -4541,14 +4634,14 @@ function renderDetail(){
 
       <div class="card section-card">
         <h3>Committee Discussion</h3>
-        ${editing ? eta('editDiscussion', b.committeeDiscussion)
+        ${(editing && !regOnly) ? eta('editDiscussion', b.committeeDiscussion)
           : (c.committeeDiscussion||'').trim() ? `<div class="discussion-box">${esc(c.committeeDiscussion)}</div>`
           : `<div style="color:var(--ink-faint);font-size:12.5px;">No discussion recorded yet.</div>`}
       </div>
 
       <div class="card section-card" style="margin-bottom:0;">
         <h3>Follow-up Tasks</h3>
-        ${editing ? `
+        ${(editing && !regOnly) ? `
           ${b.followUps.length===0 ? `<div style="color:var(--ink-faint);font-size:12.5px;margin-bottom:10px;">No tasks yet.</div>` : ''}
           ${b.followUps.map((t,i)=>`
             <div class="pn-editor" style="border:1px solid var(--border);border-radius:8px;padding:12px 14px;margin-bottom:10px;position:relative;">
@@ -5135,44 +5228,8 @@ function wireEvents(){
   const bringBackBtn = document.querySelector('[data-bring-back]');
   if(bringBackBtn) bringBackBtn.onclick = ()=>{ const c = ALL_CASES.find(x=>x.id===bringBackBtn.dataset.bringBack); if(c) bringBackToReview(c); };
   const editCaseBtn = document.getElementById('editCaseBtn');
-  if(editCaseBtn) editCaseBtn.onclick = ()=>{
-    const hist = historyFor(state.selectedSwatId);
-    const idx = Math.min(state.selectedEntryIndex, hist.length-1);
-    const c = hist[idx];
-    state.editBuffer = {
-      // 外币折算来的案例按原币编辑；服务端保存时用提交时记录的汇率重新折算
-      partNumbers: partNumberLines(c).map(p=>{
-        // v3 Phase-15：项目 / 类型 / 供应商按零件行（旧多零件案例的行上没有 → 用案例级值预填）
-        const row = {partNumber:p.partNumber, partDescription:p.partDescription,
-          project: p.project||c.project||'', sourcingType: p.sourcingType||c.sourcingType||'', recommendedSupplier: p.recommendedSupplier||c.recommendedSupplier||''};
-        // 件价 / 模具费按录入币种编辑（外币折算来的用原币值）；服务端按案例记录的汇率重新折算
-        ROW_MONEY_KEYS.forEach(k=>{ const v = isConverted(c) && p[k+'Entered']!==undefined && p[k+'Entered']!==null ? p[k+'Entered'] : p[k]; row[k] = (v===undefined||v===null) ? null : v; });
-        ROW_INT_KEYS.forEach(k=>{ row[k] = (p[k]===undefined||p[k]===null) ? null : p[k]; });
-        // v3 Phase-30：原有数字记为已确认写法 —— 没改过的 1.125 不会被当成"可能是千分位"拦下
-        row._ok = Object.fromEntries([...ROW_MONEY_KEYS, ...ROW_INT_KEYS].filter(k=>row[k]!==null).map(k=>[k, String(row[k])]));
-        return row;
-      }),
-      // bundle 金额按录入币种编辑（外币折算来的用原币值）；服务端按案例记录的汇率重新折算
-      peakYearSpend: isConverted(c) && c.peakYearSpendEntered!==undefined ? c.peakYearSpendEntered : (c.peakYearSpend||0),
-      lifetimeSpend: isConverted(c) && c.lifetimeSpendEntered!==undefined ? c.lifetimeSpendEntered : (c.lifetimeSpend||0),
-      region:c.region, family:c.family,
-      cluster:c.cluster, commodity:c.commodity||'', parentPF:c.parentPF, partFamilyCode:c.partFamilyCode,
-      presenter:c.presenter, decisionLevel:c.decisionLevel,
-      leadTime:c.leadTime,
-      committeeDiscussion:c.committeeDiscussion, meetingDecision:c.meetingDecision,
-      sourcingPresentationLink:c.sourcingPresentationLink||'',
-      finalDocLink:c.finalDocLink||'',
-      followUps: JSON.parse(JSON.stringify(c.followUps||[])),
-      meetingDate: c.meetingDateISO || '',  // v3 Phase-19：管理员可改周
-    };
-    // 商务字段按录入币种编辑（外币折算来的用原币值）；服务端保存时按案例记录的汇率重新折算
-    COMMERCIAL_MONEY_KEYS.forEach(k=>{ const v = isConverted(c) && c[k+'Entered']!==undefined ? c[k+'Entered'] : c[k]; state.editBuffer[k] = (v===undefined||v===null) ? null : v; });
-    COMMERCIAL_TEXT_KEYS.forEach(k=>{ state.editBuffer[k] = c[k] || ''; });
-    COMMERCIAL_INT_KEYS.forEach(k=>{ state.editBuffer[k] = (c[k]===undefined||c[k]===null) ? null : c[k]; });
-    state.editError = null;
-    state.detailEditMode = true;
-    render();
-  };
+  if(editCaseBtn) editCaseBtn.onclick = ()=> openCaseEditor('case');
+  wireEditRegistration();  // v3 Phase-57
   const cancelEditBtn = document.getElementById('cancelEditBtn');
   if(cancelEditBtn) cancelEditBtn.onclick = ()=>{ state.detailEditMode = false; state.editBuffer = null; state.editError = null; render(); };
 
@@ -5186,8 +5243,8 @@ function wireEvents(){
     setIf('commodity','editCommodity');
     setIf('cluster','editCluster'); setIf('parentPF','editParentPF'); setIf('partFamilyCode','editPartFamilyCode');
     setIf('presenter','editPresenter');
-    const bp = val('editBundlePeak'); if(bp!==undefined) b.peakYearSpend = Number(bp)||0;
-    const bl = val('editBundleLife'); if(bl!==undefined) b.lifetimeSpend = Number(bl)||0;
+    const bp = val('editBundlePeak'); if(bp!==undefined) b.peakYearSpend = wholeOrText(bp, 0);
+    const bl = val('editBundleLife'); if(bl!==undefined) b.lifetimeSpend = wholeOrText(bl, 0);
     setIf('decisionLevel','editDecisionLevel'); setIf('leadTime','editLeadTime');
     setIf('committeeDiscussion','editDiscussion'); setIf('meetingDecision','editDecision'); setIf('sourcingPresentationLink','editPresentationLink');
     setIf('finalDocLink','editFinalDocLink');
@@ -5199,7 +5256,7 @@ function wireEvents(){
       const v = val(id); if(v===undefined) return;
       const t = v.trim();
       if(COMMERCIAL_MONEY_KEYS.includes(key)) b[key] = t==='' ? null : t;
-      else if(COMMERCIAL_INT_KEYS.includes(key)) b[key] = t==='' ? null : Number(t);
+      else if(COMMERCIAL_INT_KEYS.includes(key)) b[key] = wholeOrText(t, null);
       else b[key] = t;
     });
     // v3 Phase-30：零件行存原样文字和已确认写法，重绘后表格照原样恢复；数字在保存时才读
@@ -5322,7 +5379,7 @@ function wireEvents(){
     b.finalDocLink = (b.finalDocLink||'').trim();
     b.sourcingPresentationLink = (b.sourcingPresentationLink||'').trim();
     // v3 Phase-19：全部问题一次列出；案例上已有演示文件（上传或从服务器挂接）即满足规则 1
-    const problems = [...pnRead.errors];
+    const problems = [...pnRead.errors, ...editNumberProblems(b)];
     const hasFiles = !!(c.files && c.files.length);
     // Rule 1: recording a Sourcing Decision (anything other than Pending) requires the Sourcing Presentation (link or file).
     // A newly registered case sits at Pending and is exempt until an admin records a decision.
@@ -5362,6 +5419,38 @@ function wireEvents(){
     state.editBuffer = null;
     render();
     window.scrollTo(0,0);
+  };
+  // v3 Phase-57：只存登记信息 —— 请求里只带登记字段，决议 / 讨论 / 待办 / 链接由服务端沿用原值
+  const saveRegBtn = document.getElementById('saveRegBtn');
+  if(saveRegBtn) saveRegBtn.onclick = async ()=>{
+    if(saveRegBtn.disabled) return;
+    syncEditBufferFromDom();
+    const hist = historyFor(state.selectedSwatId);
+    const c = hist[Math.min(state.selectedEntryIndex, hist.length-1)];
+    const b = state.editBuffer;
+    const pnRead = checkPnGrid(document.querySelector('[data-pn-grid="edit"]'));  // 行上缺项由服务端列出（logic.registration_edit_problems）
+    const problems = [...pnRead.errors, ...editNumberProblems(b)];
+    if(!regionList(b).length) problems.push('Select at least one Region.');
+    if(problems.length){ state.editError = problems.join('\n'); render(); return; }
+    const payload = {partNumbers: pnRead.rows, peakYearSpend: b.peakYearSpend, lifetimeSpend: b.lifetimeSpend,
+      region: b.region, family: b.family, cluster: b.cluster, parentPF: b.parentPF, partFamilyCode: b.partFamilyCode, presenter: b.presenter};
+    [...COMMERCIAL_MONEY_KEYS, ...COMMERCIAL_TEXT_KEYS, ...COMMERCIAL_INT_KEYS].forEach(k=>{ payload[k] = b[k]; });
+    saveRegBtn.disabled = true;  // 防双击（两条路径随后都会 render 重建按钮）
+    try{
+      applySnapshot((await API.put(`/api/cases/${encodeURIComponent(c.id)}/registration`, payload)).snapshot);
+    }catch(err){
+      if(state.editBuffer!==b){ toast('⚠ '+(err.detail||err.message)); return; }
+      state.editError = err.detail || err.message;
+      render();
+      return;
+    }
+    if(state.editBuffer!==b){ toast('✓ Registration saved.'); return; }
+    state.editError = null;
+    state.detailEditMode = false;
+    state.editBuffer = null;
+    render();
+    window.scrollTo(0,0);
+    toast('✓ Registration saved.');
   };
 
   // Submit Case
