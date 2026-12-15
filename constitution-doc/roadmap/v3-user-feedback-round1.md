@@ -577,3 +577,15 @@ Description: 领导 2026-12-14（Teams 截图）："我们有case注册了，但
 审查修复（2026-12-14）：① 改完的登记仍须合格——此前走编辑页较宽的商务门槛，buyer 能把四个价格、Tooling Payment 清空，把 bundle 金额改成 0 存下；改为 `logic.registration_edit_problems`（代替 `commercial_state_problems`，经 `_edit_candidate(registration=True)`）：金额按录入原币须大于 0，价格、Tooling Payment、BPG / FRA 答案与 CQA 理由同提交页 `commercial_problems`（每条只报一次）。② 行上清空的项目 / 类型 / 供应商会被补成案例汇总值（"A, B"）存下——按请求原样跑 `bundle_rows_error`。③ Cluster 能存任意文字——只认清单里的或案例原值。④ 经理在 Edit Case 里存过超过 80 字的 Presenter 时提交人什么都存不了——Presenter 上限同编辑页。⑤ 编辑页数字框（Edit Case 同样受影响，原有问题）写成 "120,000" / "1,600,000" 时 `Number()` 得 NaN，发出去变成 null / 0，原值被悄悄清掉——改为原样留在框里，保存前列出（`wholeOrText`、`editNumberProblems`），两个保存按钮都查。⑥ Cluster 提示里的 Commodity 名转义。已知限制（同其他同时编辑）：buyer 打开编辑页后经理改了登记字段，buyer 再保存会用旧值覆盖（决议、讨论、待办不受影响，保存时以库里为准）。pytest 新增 3 项（共 695）、前端回归新增 1 条（共 76，User 与 Manager 两个编辑页都查）、滚动回归 17、ruff。
 
 Spec: non-spec
+## Phase-58: Buyer 可更新演示文件（Pending 案例）
+
+Status: `awaiting-acceptance`
+
+Description: 用户 2026-12-15 在 Phase-57 之后问"如果想 update 已经上传的 ppt 呢"，得知案例确认登记后只有 Manager / Sourcing admin 能传、删演示文件，定："现在需要把更新PPT也放开"。按 Phase-57 同一套权限（登记本人、Manager、Sourcing admin；只在 Pending、最近一次登场）：登记本人可在案例页 Sourcing Presentation Files 上传新文件、删掉旧文件；Final PPT 仍只有 Manager / Sourcing admin。
+
+实现（2026-12-15）：`POST /api/cases/{id}/files`、`DELETE /api/cases/{id}/files/{file_id}` 从"经理及以上"改为登录即可进、由 `main._case_file_denial` 把门：经理 / 管理员随时可以（原样）；其他人须是登记本人（`_may_edit_comments`，现查登记单）且过 `logic.registration_edit_block`（加了 `what` 参数，提示写 "The presentation files can only be changed while the case is Pending"）；上传完落库前按库里现状再查一遍（上传期间案例被定下来 → 409、删掉刚存的文件）。服务器文件库（Attach from server）、Final PPT 文件不变，仍只有经理 / 管理员。已确认的登记单再传文件的提示改为"在案例页（Pending 时）加，或找 Sourcing admin"。页面：Sourcing Presentation Files 卡片内容提成 `caseFilesBodyHtml(c, manage)`、放进 `#caseFilesSlot`；登记本人复用 Phase-57 的 `canEditRegistration` 答案（同一次询问），答"能"后连同 Edit Registration 按钮一起换上 Add files / Remove，并提示"加新版、删旧版、立即保存"；接线提成 `wireCaseFiles(keepEdits)`（编辑页上传时未保存的内容不丢，同前）。manager-quick-start 权限表与说明同步。
+
+验证（2026-12-15）：pytest 698（新增 tests/test_phase58.py 3 项：登记本人传新版、删旧版，旧文件下载 404、决议不动；别人 403、未登录 401、404；定下来后登记本人 403 且提示 Pending、管理员照旧可加可删。test_files 的"案例页非管理员 403"改用别的账号）、前端回归 77（新增 1 条：登记本人在服务端答"能"后出现 Add files / Remove、没有服务器文件库，传新版、删旧版后按钮还在；定下来的案例、别人登记的案例只能下载；经理照旧有加、删、文件库）、滚动回归 17、ruff。
+
+Spec: non-spec
+

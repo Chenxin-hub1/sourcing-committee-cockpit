@@ -4178,6 +4178,84 @@ async function loadRegistrationAccess(rowId, key){
   // 只换掉按钮的位置，不重画整页，页面上别处正在输入的内容（如 Case Comments）不受影响
   const slot = document.getElementById('editRegSlot');
   if(registrationAccess[key] && slot && slot.dataset.row===rowId){ slot.innerHTML = EDIT_REG_BTN; wireEditRegistration(); }
+  const filesSlot = document.getElementById('caseFilesSlot');
+  const row = registrationAccess[key] && filesSlot && filesSlot.dataset.row===rowId
+    && historyFor(state.selectedSwatId).find(x=>x.id===rowId);
+  // 答"能"时还没进编辑页（Edit Registration 按钮要等这个答案），没有未保存的编辑要收
+  if(row){ filesSlot.innerHTML = caseFilesBodyHtml(row, true); wireCaseFiles(()=>{}); }
+}
+// v3 Phase-58（用户 2026-12-15）：登记本人在 Pending 时也能换演示文件 —— 与 Edit Registration 同一个"能不能改"的答案。
+// 经理 / 管理员另有服务器文件库（Attach from server），登记本人没有
+function caseFilesBodyHtml(c, manage){
+  const list = (c.files&&c.files.length) ? filesListHtml(c.files, manage)
+    : `<div style="color:var(--ink-faint);font-size:12.5px;">No files uploaded for this registration.</div>`;
+  if(!manage) return list;
+  return list + `<div class="form-actions" style="margin-top:10px;">
+      <button type="button" class="btn-secondary" id="caseFileAdd">Add files</button>
+      <input type="file" id="caseFileInput" multiple accept="${FILE_EXTENSIONS.join(',')}" style="display:none;"/>
+      <span id="caseFileMsg" style="font-size:12px;color:var(--ink-soft);"></span>
+    </div>` + (state.isAdmin ? `<div class="lib-pick">
+      <select class="edit-input" id="caseLibSelect" aria-label="Server library">${libraryOptionsHtml()}</select>
+      <button type="button" class="btn-secondary" id="caseLibAttach" ${libraryFiles().length ? '' : 'disabled'}>Attach from server</button>
+      <button type="button" class="link-btn" id="caseLibRefresh">Refresh list</button>
+    </div>
+    <div class="fb-hint" id="caseLibHint">${libraryHintHtml()}</div>`
+    : `<div class="fb-hint">To update the presentation while the case is Pending, add the new file and remove the old one. Files are saved right away.</div>`);
+}
+// 案例页：加文件 / 删文件；从服务器文件库挂文件（v3 Phase-18，经理 / 管理员）。v3 Phase-58：登记本人（Pending）也走这里
+// keepEdits：重画页面前把还没保存的编辑内容收进 editBuffer（编辑页在 wire() 里，由它传进来）
+function wireCaseFiles(keepEdits){
+  const caseFileAdd = document.getElementById('caseFileAdd'), caseFileInput = document.getElementById('caseFileInput');
+  if(!caseFileAdd || !caseFileInput) return;
+  const hist = historyFor(state.selectedSwatId);
+  const row = hist[Math.min(state.selectedEntryIndex, hist.length-1)];
+  const libSelect = document.getElementById('caseLibSelect'), libAttach = document.getElementById('caseLibAttach'), libRefresh = document.getElementById('caseLibRefresh');
+  if(libSelect){
+    if(state.presentationLibrary===null || Date.now()-state.presentationLibraryAt > 60000) loadPresentationLibrary();
+    if(libRefresh) libRefresh.onclick = ()=> loadPresentationLibrary(true);
+    if(libAttach) libAttach.onclick = async ()=>{
+      const path = libSelect.value;
+      if(!path || libAttach.disabled) return;
+      libAttach.disabled = true;
+      try{
+        const resp = await API.post(`/api/cases/${encodeURIComponent(row.id)}/files/from-library`, {path});
+        applySnapshot(resp.snapshot);
+        keepEdits(); render();
+        toast(`✓ ${resp.file.originalName} attached as ${resp.file.name}.`);
+      }catch(err){ libAttach.disabled = false; toast('⚠ Not attached — '+(err.detail||err.message)); }
+    };
+  }
+  caseFileAdd.onclick = ()=> caseFileInput.click();
+  caseFileInput.onchange = async ()=>{
+    const list = [...caseFileInput.files]; caseFileInput.value = '';
+    const msg = t=>{ const m = document.getElementById('caseFileMsg'); if(m) m.textContent = t; };
+    const failed = [];
+    caseFileAdd.disabled = true;
+    for(let i=0;i<list.length;i++){
+      const f = list[i], problem = fileProblem(f);
+      if(problem){ failed.push(problem); continue; }
+      try{
+        const resp = await uploadFile(`/api/cases/${encodeURIComponent(row.id)}/files?name=${encodeURIComponent(f.name)}`, f,
+          {'X-Session-Token': API.sessionToken()}, p=>msg(`Uploading ${i+1} of ${list.length}: ${f.name} — ${Math.round(p*100)}%`));
+        applySnapshot(resp.snapshot);
+      }catch(err){ failed.push(`${f.name}: ${err.detail||err.message}`); }
+    }
+    keepEdits(); render();
+    if(failed.length) toast('⚠ Not uploaded — '+failed.join(' '));
+    else toast(`✓ ${list.length} file${list.length===1?'':'s'} added.`);
+  };
+  document.querySelectorAll('[data-file-remove]').forEach(el=>{
+    el.onclick = async ()=>{
+      if(el.disabled) return;
+      const f = (row.files||[]).find(x=>x.id===el.dataset.fileRemove);
+      if(!f || !confirm(`Remove ${f.name} from this case? The stored file is deleted as well.`)) return;
+      el.disabled = true;
+      try{ applySnapshot((await API.del(`/api/cases/${encodeURIComponent(row.id)}/files/${encodeURIComponent(f.id)}`)).snapshot); }
+      catch(err){ el.disabled = false; toast('⚠ '+(err.detail||err.message)); return; }
+      keepEdits(); render();
+      toast(`✓ ${f.name} removed.`);
+    };
+  });
 }
 function wireEditRegistration(){
   const btn = document.getElementById('editRegBtn');
@@ -4616,18 +4694,7 @@ function renderDetail(){
 
       <div class="card section-card">
         <h3>Sourcing Presentation Files${(editing && !regOnly) ? infoTip('Files are saved as soon as you add or remove them — your other changes stay in the form until you press Save Changes. A file here counts as the Sourcing Presentation.') : ''}</h3>
-        ${(c.files&&c.files.length) ? filesListHtml(c.files, state.isAdmin) : `<div style="color:var(--ink-faint);font-size:12.5px;">No files uploaded for this registration.</div>`}
-        ${state.isAdmin ? `<div class="form-actions" style="margin-top:10px;">
-          <button type="button" class="btn-secondary" id="caseFileAdd">Add files</button>
-          <input type="file" id="caseFileInput" multiple accept="${FILE_EXTENSIONS.join(',')}" style="display:none;"/>
-          <span id="caseFileMsg" style="font-size:12px;color:var(--ink-soft);"></span>
-        </div>
-        <div class="lib-pick">
-          <select class="edit-input" id="caseLibSelect" aria-label="Server library">${libraryOptionsHtml()}</select>
-          <button type="button" class="btn-secondary" id="caseLibAttach" ${libraryFiles().length ? '' : 'disabled'}>Attach from server</button>
-          <button type="button" class="link-btn" id="caseLibRefresh">Refresh list</button>
-        </div>
-        <div class="fb-hint" id="caseLibHint">${libraryHintHtml()}</div>` : ''}
+        <div id="caseFilesSlot" data-row="${escapeAttr(c.id)}">${caseFilesBodyHtml(c, state.isAdmin || canEditRegistration(c, idx===hist.length-1))}</div>
       </div>
 
       ${caseCommentsCardHtml(c)}
@@ -5683,61 +5750,9 @@ function wireEvents(){
     fileDrop.ondrop = e=>{ e.preventDefault(); fileDrop.classList.remove('over'); addFiles([...((e.dataTransfer&&e.dataTransfer.files)||[])]); };
   }
   wireRegDrafts();  // v3 Phase-51：登记草稿（本机浏览器）
-  // 案例页（管理员）：加文件 / 删文件；从服务器文件库挂文件（v3 Phase-18）
   // v3 Phase-19：编辑状态下也能加 / 删文件 —— 重画页面前先把还没保存的编辑内容收进 editBuffer，一次保存不丢
   const keepEdits = ()=>{ if(state.detailEditMode && state.editBuffer) syncEditBufferFromDom(); };
-  const caseFileAdd = document.getElementById('caseFileAdd'), caseFileInput = document.getElementById('caseFileInput');
-  if(caseFileAdd && caseFileInput){
-    const hist = historyFor(state.selectedSwatId);
-    const row = hist[Math.min(state.selectedEntryIndex, hist.length-1)];
-    const libSelect = document.getElementById('caseLibSelect'), libAttach = document.getElementById('caseLibAttach'), libRefresh = document.getElementById('caseLibRefresh');
-    if(libSelect){
-      if(state.presentationLibrary===null || Date.now()-state.presentationLibraryAt > 60000) loadPresentationLibrary();
-      if(libRefresh) libRefresh.onclick = ()=> loadPresentationLibrary(true);
-      if(libAttach) libAttach.onclick = async ()=>{
-        const path = libSelect.value;
-        if(!path || libAttach.disabled) return;
-        libAttach.disabled = true;
-        try{
-          const resp = await API.post(`/api/cases/${encodeURIComponent(row.id)}/files/from-library`, {path});
-          applySnapshot(resp.snapshot);
-          keepEdits(); render();
-          toast(`✓ ${resp.file.originalName} attached as ${resp.file.name}.`);
-        }catch(err){ libAttach.disabled = false; toast('⚠ Not attached — '+(err.detail||err.message)); }
-      };
-    }
-    caseFileAdd.onclick = ()=> caseFileInput.click();
-    caseFileInput.onchange = async ()=>{
-      const list = [...caseFileInput.files]; caseFileInput.value = '';
-      const msg = t=>{ const m = document.getElementById('caseFileMsg'); if(m) m.textContent = t; };
-      const failed = [];
-      caseFileAdd.disabled = true;
-      for(let i=0;i<list.length;i++){
-        const f = list[i], problem = fileProblem(f);
-        if(problem){ failed.push(problem); continue; }
-        try{
-          const resp = await uploadFile(`/api/cases/${encodeURIComponent(row.id)}/files?name=${encodeURIComponent(f.name)}`, f,
-            {'X-Session-Token': API.sessionToken()}, p=>msg(`Uploading ${i+1} of ${list.length}: ${f.name} — ${Math.round(p*100)}%`));
-          applySnapshot(resp.snapshot);
-        }catch(err){ failed.push(`${f.name}: ${err.detail||err.message}`); }
-      }
-      keepEdits(); render();
-      if(failed.length) toast('⚠ Not uploaded — '+failed.join(' '));
-      else toast(`✓ ${list.length} file${list.length===1?'':'s'} added.`);
-    };
-    document.querySelectorAll('[data-file-remove]').forEach(el=>{
-      el.onclick = async ()=>{
-        if(el.disabled) return;
-        const f = (row.files||[]).find(x=>x.id===el.dataset.fileRemove);
-        if(!f || !confirm(`Remove ${f.name} from this case? The stored file is deleted as well.`)) return;
-        el.disabled = true;
-        try{ applySnapshot((await API.del(`/api/cases/${encodeURIComponent(row.id)}/files/${encodeURIComponent(f.id)}`)).snapshot); }
-        catch(err){ el.disabled = false; toast('⚠ '+(err.detail||err.message)); return; }
-        keepEdits(); render();
-        toast(`✓ ${f.name} removed.`);
-      };
-    });
-  }
+  wireCaseFiles(keepEdits);
 
   // v3 Phase-50：编辑页 Final PPT 下面直接上传结案文件（会议纪要、证明邮件等），与链接二选一；上传 / 删除立即生效，未保存的编辑不丢
   const finalFileAdd = document.getElementById('finalFileAdd'), finalFileInput = document.getElementById('finalFileInput');

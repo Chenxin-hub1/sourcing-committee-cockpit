@@ -2518,6 +2518,65 @@ try{
     await manager.context.close();
   });
 
+  // v3 Phase-58：用户 2026-12-15 "需要把更新PPT也放开"——登记本人在 Pending 时可传新版、删旧版演示文件；没有服务器文件库
+  await test('The submitter replaces the presentation files of a Pending case (v3 Phase-58)', async()=>{
+    let seeded = null, canEdit = true;
+    const calls = [];
+    const oldFile = {id:'F-OLD', name:'deck v1.pptx', size:2048, uploadedBy:'Sourcing admin', uploadedAt:'Dec 10'};
+    const newFile = {id:'F-NEW', name:'deck v2.pptx', size:4096, uploadedBy:'Test User', uploadedAt:'Dec 15'};
+    const api = async(route,path)=>{
+      if(path==='/api/cases/C-TEST/comments/access'){ await route.fulfill({json:{canEdit:false}}); return true; }
+      if(path==='/api/cases/C-TEST/registration/access'){ await route.fulfill({json:{canEdit}}); return true; }
+      if(path==='/api/presentation-library'){ calls.push('library'); await route.fulfill({json:{files:[]}}); return true; }
+      if(path==='/api/cases/C-TEST/files'){
+        calls.push('upload');
+        seeded = {...seeded, files:[...seeded.files, newFile]};
+        await route.fulfill({json:{ok:true, file:newFile, case:seeded, snapshot:{...empty, cases:[seeded]}}}); return true;
+      }
+      if(path==='/api/cases/C-TEST/files/F-OLD'){
+        calls.push(route.request().method());
+        seeded = {...seeded, files:seeded.files.filter(f=>f.id!=='F-OLD')};
+        await route.fulfill({json:{ok:true, case:seeded, snapshot:{...empty, cases:[seeded]}}}); return true;
+      }
+      return false;
+    };
+    const mine = await fixture({user:'user', api});
+    mine.page.on('dialog', d=>d.accept());
+    seeded = await seed(mine.page, {files:[oldFile]});
+    await mine.page.evaluate(()=>goToDetail('SWAT-TEST'));
+    await mine.page.locator('#caseFileAdd').waitFor();  // 服务端答"能"之后才出现
+    assert.equal(await mine.page.locator('#caseLibSelect').count(), 0);  // 服务器文件库只给经理 / 管理员
+    assert.match(await mine.page.locator('#caseFilesSlot').innerText(), /add the new file and remove the old one/);
+    await mine.page.locator('#caseFileInput').setInputFiles({name:'deck v2.pptx', mimeType:'application/vnd.openxmlformats-officedocument.presentationml.presentation', buffer:Buffer.from('v2')});
+    await mine.page.locator('#caseFilesSlot', {hasText:'deck v2.pptx'}).waitFor();
+    await mine.page.locator('[data-file-remove="F-OLD"]').click();
+    await mine.page.waitForFunction(()=>!document.querySelector('[data-file-remove="F-OLD"]'));
+    assert.deepEqual(calls, ['upload', 'DELETE']);
+    assert.match(await mine.page.locator('#caseFilesSlot').innerText(), /deck v2\.pptx/);
+    assert.equal(await mine.page.locator('#caseFileAdd').count(), 1);  // 重画后按钮还在
+    await mine.context.close();
+
+    // 定下来的案例、别人登记的案例：只能下载
+    for(const [over, answer] of [[{meetingDecision:'APPROVED'}, true], [{}, false]]){
+      canEdit = answer;
+      const view = await fixture({user:'user', api});
+      seeded = await seed(view.page, {files:[oldFile], ...over});
+      await view.page.evaluate(()=>goToDetail('SWAT-TEST'));
+      if(!over.meetingDecision) await view.page.waitForFunction(()=>Object.values(registrationAccess).includes(false));
+      assert.equal(await view.page.locator('#caseFileAdd').count(), 0);
+      assert.equal(await view.page.locator('[data-file-remove]').count(), 0);
+      assert.equal(await view.page.locator('#caseFilesSlot a', {hasText:'deck v1.pptx'}).count(), 1);
+      await view.context.close();
+    }
+
+    // 经理照旧：加、删、服务器文件库
+    const manager = await fixture({user:'manager', api});
+    seeded = await seed(manager.page, {files:[oldFile], meetingDecision:'APPROVED'});
+    await manager.page.evaluate(()=>goToDetail('SWAT-TEST'));
+    for(const sel of ['#caseFileAdd', '#caseLibSelect', '[data-file-remove="F-OLD"]']) assert.equal(await manager.page.locator(sel).count(), 1, sel);
+    await manager.context.close();
+  });
+
   // v3 Phase-57 审查：编辑页数字框写成 "120,000" 以前变成 NaN → null / 0，原值被悄悄清掉；现在原样留着、保存前列出来
   await test('Edit forms keep numbers they cannot read and list them instead of clearing the value (v3 Phase-57)', async()=>{
     for(const [user, openId, saveId] of [['user','editRegBtn','saveRegBtn'], ['manager','editCaseBtn','saveCaseBtn']]){

@@ -972,12 +972,13 @@ REGISTRATION_KEPT_KEYS = ("meetingDecision", "committeeDiscussion", "sourcingPre
                           "followUps", "leadTime", "decisionLevel")
 
 
-def registration_edit_block(case: dict, cases: list[dict]) -> str | None:
+def registration_edit_block(case: dict, cases: list[dict], what: str = "registration details") -> str | None:
     """v3 Phase-57：这条记录现在能不能改登记信息（与谁来改无关）；能改返回 None，否则返回原因（页面直接显示）。
 
-    用户 2026-12-14 定：只在 Pending（还没上会定下来）时可改；只改这个案例最近的一次登场，旧的会议记录不动。"""
+    用户 2026-12-14 定：只在 Pending（还没上会定下来）时可改；只改这个案例最近的一次登场，旧的会议记录不动。
+    v3 Phase-58：演示文件同一套时机，what 只换提示里的说法。"""
     if case.get("meetingDecision") != "PENDING":
-        return ("The registration details can only be changed while the case is Pending — "
+        return (f"The {what} can only be changed while the case is Pending — "
                 "ask a Manager or the Sourcing admin.")
     if not latest_appearance(case, cases):
         return "Only the latest meeting record of this case can be changed — open the latest one in the Case Lifecycle."

@@ -1,7 +1,8 @@
 """v3 Phase-5：演示文件上传（PPT / PDF / Excel / Word，单个 ≤ 100 MB），所有人可下载。
 
 存放：Graph 凭据与站点配齐 → SharePoint 文档库（分块上传会话）；否则 → 服务器本地 SC_UPLOAD_DIR。
-上传权限：提交人凭提交时拿到的一次性 uploadKey（只在待确认期间有效），或管理员；案例页只有管理员。
+上传权限：提交人凭提交时拿到的一次性 uploadKey（只在待确认期间有效），或管理员；案例页是经理 / 管理员，
+以及 Pending 时的登记本人（v3 Phase-58）。
 """
 
 import hashlib
@@ -124,17 +125,19 @@ async def test_files_follow_the_registration_into_the_case(async_client):
     rec = (await _upload(async_client, f"/api/submissions/{sub_id}/files", "deck.pptx", b"d", {"X-Upload-Key": key})).json()["file"]
     case = (await async_client.post(f"/api/submissions/{sub_id}/confirm", headers=admin)).json()["case"]
     assert case["files"] == [rec]
-    # 确认后提交人的 key 失效；管理员在案例页继续加、删
+    # 确认后提交人的 key 失效；管理员在案例页继续加、删（登记本人在 Pending 时也可以，见 test_phase58；别人不行）
     r = await _upload(async_client, f"/api/submissions/{sub_id}/files", "late.pdf", b"x", {"X-Upload-Key": key})
     assert r.status_code == 422
-    assert (await _upload(async_client, f"/api/cases/{case['id']}/files", "final.pdf", b"x", {})).status_code == 403
+    other = {"X-Session-Token": (await async_client.post(
+        "/api/auth/register", json={"email": "other@zf.com", "name": "Other", "password": "other-pass-1"})).json()["token"]}
+    assert (await _upload(async_client, f"/api/cases/{case['id']}/files", "final.pdf", b"x", other)).status_code == 403
     r = await _upload(async_client, f"/api/cases/{case['id']}/files", "final.pdf", b"final", admin)
     assert r.status_code == 200
     extra = r.json()["file"]
     assert [f["name"] for f in r.json()["case"]["files"]] == ["2026.09.24 Test Project Test Part 1, Test Supplier.pptx", "2026.09.24 Test Project Test Part 1, Test Supplier.pdf"]
     assert [f["originalName"] for f in r.json()["case"]["files"]] == ["deck.pptx", "final.pdf"]
     assert extra["uploadedBy"] == "Sourcing admin"  # 上传人 = 账号姓名（demo 管理员叫 Sourcing admin）
-    assert (await async_client.delete(f"/api/cases/{case['id']}/files/{extra['id']}")).status_code == 403
+    assert (await async_client.delete(f"/api/cases/{case['id']}/files/{extra['id']}", headers=other)).status_code == 403
     r = await async_client.delete(f"/api/cases/{case['id']}/files/{extra['id']}", headers=admin)
     assert r.status_code == 200 and [f["name"] for f in r.json()["case"]["files"]] == ["2026.09.24 Test Project Test Part 1, Test Supplier.pptx"]
     assert (await async_client.get(f"/api/files/{extra['id']}")).status_code == 404

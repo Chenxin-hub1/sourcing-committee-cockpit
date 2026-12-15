@@ -766,6 +766,17 @@ def _registration_edit_denial(case: dict, state: dict, user: dict | None) -> str
     return logic.registration_edit_block(case, state["cases"])
 
 
+def _case_file_denial(case: dict, state: dict, user: dict | None) -> str | None:
+    """v3 Phase-58（用户 2026-12-15）：谁能给案例加 / 删演示文件。经理 / 管理员随时可以（原样）；
+    登记本人同 Edit Registration —— 只在 Pending、只在最近一次登场。能改返回 None，否则返回原因。"""
+    if user and not user.get("mustChangePassword") and \
+            accounts.RANK.get(user.get("role", "user"), 0) >= accounts.RANK["npi_manager"]:
+        return None
+    if not _may_edit_comments(case, state["submissions"], user, state["cases"]):
+        return "Only the person who registered this case, a Manager or the Sourcing admin can change its presentation files."
+    return logic.registration_edit_block(case, state["cases"], "presentation files")
+
+
 @app.get("/api/cases/{row_id}/registration/access")
 async def case_registration_access(row_id: str, user: CurrentUser) -> dict:
     """v3 Phase-57：页面只问"我能不能改登记信息"，拿不到别人的邮箱（同 Case Comments）。"""
@@ -1027,7 +1038,7 @@ async def upload_submission_file(sub_id: str, request: Request, name: str = Quer
         if not (by_submitter or is_manager):
             raise HTTPException(401, "This upload link is not valid for that registration.")
         if sub["status"] != WAITING:
-            raise HTTPException(422, f"{sub_id} is already processed — ask the Sourcing admin to add the file on the case page.")
+            raise HTTPException(422, f"{sub_id} is already processed — add the file on its case page while the case is Pending, or ask the Sourcing admin.")
         files.check_room(sub)
     tmp, size = await files.receive(request)
     # v3 Phase-15：按案例改名（日期 项目 零件描述 零件号, 供应商），原文件名留在记录里
@@ -1047,13 +1058,16 @@ async def upload_submission_file(sub_id: str, request: Request, name: str = Quer
 
 
 @app.post("/api/cases/{row_id}/files")
-async def upload_case_file(row_id: str, request: Request, user: Manager, name: str = Query(max_length=300)) -> dict:
-    """管理员在案例页加文件（如会后的最终版演示）。"""
+async def upload_case_file(row_id: str, request: Request, user: LoggedIn, name: str = Query(max_length=300)) -> dict:
+    """管理员在案例页加文件（如会后的最终版演示）；v3 Phase-58：登记本人在 Pending 时也能加（换新版演示）。"""
     clean = files.checked_name(name)
     async with SessionLocal() as session, _write_lock:
-        case = next((c for c in (await service.load_state(session))["cases"] if c["id"] == row_id), None)
+        state = await service.load_state(session)
+        case = next((c for c in state["cases"] if c["id"] == row_id), None)
         if case is None:
             raise HTTPException(404, f"Case row {row_id} not found.")
+        if denial := _case_file_denial(case, state, user):
+            raise HTTPException(403, denial)
         files.check_room(case)
     tmp, size = await files.receive(request)
     record = await files.store(tmp, files.bundle_file_name(case, clean), size, request.headers.get("content-type", ""),
@@ -1061,7 +1075,9 @@ async def upload_case_file(row_id: str, request: Request, user: Manager, name: s
     async with SessionLocal() as session, _write_lock:
         state = await service.load_state(session)
         case = next((c for c in state["cases"] if c["id"] == row_id), None)
-        if case is None or len(case.get("files") or []) >= files.MAX_FILES_PER_RECORD:
+        # 上传期间案例可能已上会定下来（登记本人就不能再加了）：落库前按库里现状再查一遍
+        if case is None or len(case.get("files") or []) >= files.MAX_FILES_PER_RECORD \
+                or _case_file_denial(case, state, user):
             await files.remove(record)
             raise HTTPException(409, f"Case row {row_id} changed while the file was uploading. Please reload and try again.")
         case.setdefault("files", []).append(record)
@@ -1070,14 +1086,17 @@ async def upload_case_file(row_id: str, request: Request, user: Manager, name: s
         return {"ok": True, "file": record, "case": case, "snapshot": service.snapshot(state)}
 
 
-@app.delete("/api/cases/{row_id}/files/{file_id}", dependencies=[Depends(require_manager)])
-async def delete_case_file(row_id: str, file_id: str) -> dict:
+@app.delete("/api/cases/{row_id}/files/{file_id}")
+async def delete_case_file(row_id: str, file_id: str, user: LoggedIn) -> dict:
+    """经理 / 管理员删案例上的演示文件；v3 Phase-58：登记本人在 Pending 时也能删（换掉旧版）。"""
     async with SessionLocal() as session, _write_lock:
         state = await service.load_state(session)
         case = next((c for c in state["cases"] if c["id"] == row_id), None)
         record = next((f for f in (case or {}).get("files") or [] if f.get("id") == file_id), None)
         if case is None or record is None:
             raise HTTPException(404, "File not found on this case.")
+        if denial := _case_file_denial(case, state, user):
+            raise HTTPException(403, denial)
         case["files"] = [f for f in case["files"] if f.get("id") != file_id]
         await service.upsert_case(session, case)
         # 确认登记时文件记录从提交单复制到案例：原提交单上的同一条一起去掉，删了就是真删了
