@@ -28,7 +28,7 @@ Password rules (admins only): at least 6 characters, not your email address, at 
 | Send reminders, approve / reject follow-up feedback | | ✓ | ✓ |
 | Upload / remove case presentation files | own Pending cases | ✓ | ✓ |
 | Exchange rates, registration deadline, reminder settings | | | ✓ |
-| Accounts page: roles, disable, reset password | | | ✓ |
+| Accounts page: roles, disable, reset password, which cases' follow-up feedback emails each Manager gets | | | ✓ |
 
 Viewing does not require login. Submitting does.
 
@@ -57,6 +57,7 @@ Viewing does not require login. Submitting does.
 - **Edit** on a row changes that one task in place — no need to open the case.
 - To change only the due date, click the date (or **Set date**) in the Due column — here or in the case's follow-up table — pick a date and **Save**. Clearing it removes the due date.
 - Anyone can post progress on a task (text + attachment, e.g. an Outlook .msg). You get "n feedback to approve": **Approve** closes the task, **Reject** needs a remark and keeps it open.
+- **Who gets the feedback email** (v3 Phase-59): not every Manager any more. On **Accounts**, the Sourcing admin ticks for each Manager the cases they look after under **Follow-up feedback emails** — AP / EU / NA / CLS cases (by the case Region; a case with several regions counts for each), **Family cases** (Family Case = Yes at registration; cases imported from Excel have no answer) or **All cases**. The email goes to everyone whose ticks match the case; if nobody matches, it goes to the Sourcing admins. Every Manager can still approve or reject on the case page. Reminder emails are not affected.
 - Closing the last open task closes the case and asks for the **Final PPT / Supporting Document**: paste the link, or attach the file right there (PowerPoint, PDF, Excel, Word or Outlook .msg / .eml — e.g. the meeting minutes or the email confirming the closure). If the feedback you approve already has an attachment, that counts too.
 - **Send reminder** sends a manual reminder to the owner. Until IT connects the mail relay, reminders are logged as "skipped" and nothing is sent — chase by email meanwhile.
 

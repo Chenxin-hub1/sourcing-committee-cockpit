@@ -3974,6 +3974,18 @@ async function loadAccounts(){
   finally{ state.accountsLoading = false; }
   if(state.view==='accounts' && state.isSysAdmin) render();
 }
+// v3 Phase-59（领导 2026-12-15）：待办进展邮件按负责范围发 —— 只对 Manager / Sourcing admin 起作用
+const FEEDBACK_SCOPES = [['AP','AP cases'],['EU','EU cases'],['NA','NA cases'],['CLS','CLS cases'],['Family','Family cases'],['All','All cases']];
+function feedbackScopeHtml(u){
+  if(u.role!=='npi_manager' && u.role!=='admin') return '<span style="color:var(--ink-faint);">—</span>';
+  const scope = u.feedbackScope||[];
+  const summary = scope.includes('All') ? 'All cases' : scope.length ? scope.map(v=>v==='Family'?'Family':v).join(', ') : 'None';
+  return `<details class="scope-pick" data-scope-for="${escapeAttr(u.email)}" ${state.accountsScopeOpen===u.email?'open':''}>
+    <summary style="cursor:pointer;white-space:nowrap;font-size:12px;">${esc(summary)}</summary>
+    <div style="display:flex;flex-direction:column;gap:3px;padding:6px 0 2px;">${FEEDBACK_SCOPES.map(([v,l])=>
+      `<label style="white-space:nowrap;font-size:12px;"><input type="checkbox" data-scope-box="${escapeAttr(u.email)}" value="${v}" ${scope.includes(v)?'checked':''}/> ${l}</label>`).join('')}</div>
+  </details>`;
+}
 function renderAccounts(){
   if(state.accounts===null && !state.accountsError) loadAccounts();
   const me = state.user ? state.user.email : '';
@@ -3990,6 +4002,7 @@ function renderAccounts(){
       <td style="white-space:nowrap;"><input class="edit-input" style="width:auto;min-width:150px;" data-user-name="${escapeAttr(u.email)}" value="${escapeAttr(u.name)}" maxlength="80" aria-label="Name of ${escapeAttr(u.email)}"/>${u.email===me?' <span class="cat-tag">you</span>':''}</td>
       <td class="mono">${esc(u.email)}</td>
       <td>${roleSelect(u)}</td>
+      <td>${feedbackScopeHtml(u)}</td>
       <td>${u.disabled ? '<span class="badge noaction">Disabled</span>' : '<span class="badge approved">Active</span>'}${u.mustChangePassword ? '<div style="font-size:10.5px;color:var(--amber);font-weight:600;margin-top:3px;white-space:nowrap;">Temporary password</div>' : ''}</td>
       <td style="white-space:nowrap;">${esc(u.createdAt||'—')}</td>
       <td style="white-space:nowrap;">${esc(u.lastLoginAt||'—')}</td>
@@ -4008,7 +4021,7 @@ function renderAccounts(){
     : state.accounts===null ? `<div style="padding:18px;color:var(--ink-faint);font-size:12.5px;">Loading accounts…</div>`
     : users.length===0 ? emptyState() : `
     <table class="data-table">
-      <thead><tr><th>Name</th><th>Email</th><th>Role</th><th>Status</th><th>Registered</th><th>Last login</th><th></th></tr></thead>
+      <thead><tr><th>Name</th><th>Email</th><th>Role</th><th>Follow-up feedback emails ${infoTip('When someone reports progress on a follow-up action, the email goes to the Managers and Sourcing admins whose ticked cases include that case: by the case Region (a case with several regions counts for each), Family cases (Family Case = Yes at registration) or All cases. If nobody is ticked for a case, the Sourcing admins get it. Every Manager can still approve on the case page.')}</th><th>Status</th><th>Registered</th><th>Last login</th><th></th></tr></thead>
       <tbody>${rows}</tbody>
     </table>
     <div style="padding:10px 12px;font-size:11.5px;color:var(--ink-faint);">Forgot password: reset it here and pass the temporary password on privately — the Cockpit has no mail channel for it yet. At least one active Sourcing admin must remain.</div>`}
@@ -5039,6 +5052,17 @@ function wireEvents(){
       if(!name){ toast('⚠ The name cannot be empty.'); input.value = old ? old.name : ''; return; }
       if(old && name===old.name){ input.value = name; return; }
       updateAccount(input.dataset.userName, {name}, input);
+    };
+  });
+  // v3 Phase-59：负责范围 —— 勾一项就存，展开的下拉在重画后保持打开，方便连着勾
+  document.querySelectorAll('[data-scope-for]').forEach(d=>{
+    d.ontoggle = ()=>{ if(d.open) state.accountsScopeOpen = d.dataset.scopeFor; else if(state.accountsScopeOpen===d.dataset.scopeFor) state.accountsScopeOpen = null; };
+  });
+  document.querySelectorAll('[data-scope-box]').forEach(box=>{
+    box.onchange = ()=>{
+      const email = box.dataset.scopeBox;
+      const picked = [...document.querySelectorAll('[data-scope-box]')].filter(b=>b.dataset.scopeBox===email && b.checked).map(b=>b.value);
+      updateAccount(email, {feedbackScope: picked}, null);
     };
   });
   document.querySelectorAll('[data-user-disable]').forEach(btn=>{

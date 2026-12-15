@@ -1218,19 +1218,50 @@ def confirm_submission(sub: dict, cases: list[dict]) -> dict:
     return case
 
 
+def case_submission(case: dict, submissions: list[dict], cases: list[dict] | None = None) -> dict | None:
+    """这个案例的登记单（已确认、同一 SWAT 号、案例创建时间 = 登记提交时间）；Excel 导入的案例没有，返回 None。
+
+    v3 Phase-53：拆出来的案例沿用原案例的登记单。"""
+    origin = next((c for c in cases or [] if c.get("id") == (case.get("splitFrom") or {}).get("caseId")), None)
+    if origin is not None:
+        return case_submission(origin, submissions, cases)
+    return next((s for s in submissions
+                 if s.get("status") == "Registration Confirmed" and s.get("approvedSwatId") == case.get("swatId")
+                 and s.get("submittedAt") == case.get("createdDate")), None)
+
+
 def is_case_submitter(case: dict, submissions: list[dict], email: str, cases: list[dict] | None = None) -> bool:
     """v3 Phase-31：这个案例是不是这个人登记的。
 
-    现查已确认的登记单（同一 SWAT 号、案例创建时间 = 登记提交时间），不在案例上另存提交人（公司不允许多一份个人信息）。
-    Excel 导入的案例没有登记单，永远不是。"""
+    现查登记单（case_submission），不在案例上另存提交人（公司不允许多一份个人信息）。Excel 导入的案例没有登记单，永远不是。"""
     email = (email or "").strip().lower()
-    origin = next((c for c in cases or [] if c.get("id") == (case.get("splitFrom") or {}).get("caseId")), None)
-    if origin is not None:  # v3 Phase-53：拆出来的案例沿用原案例的登记单
-        return is_case_submitter(origin, submissions, email, cases)
-    return bool(email) and any(
-        s.get("status") == "Registration Confirmed" and s.get("approvedSwatId") == case.get("swatId")
-        and s.get("submittedAt") == case.get("createdDate") and (s.get("submitterEmail") or "").strip().lower() == email
-        for s in submissions)
+    sub = case_submission(case, submissions, cases)
+    return bool(email) and sub is not None and (sub.get("submitterEmail") or "").strip().lower() == email
+
+
+# v3 Phase-59（领导 2026-12-15）：待办进展邮件不再发给全部经理 —— 账号上勾负责范围，按案例匹配。
+# "Family" = 登记单上 Family Case 答 Yes；"All" = 所有案例（比如想全看的负责人）
+FEEDBACK_SCOPES = (*REGION_CODES, "Family", "All")
+
+
+def case_feedback_tags(case: dict, submissions: list[dict], cases: list[dict] | None = None) -> set[str]:
+    """案例对上哪些负责范围：Region 里的每个地区（"EU + NA" 两个都算），登记单 Family Case = Yes 再加 "Family"。"""
+    tags = {part.strip().upper() for part in str(case.get("region") or "").split("+")} & set(REGION_CODES)
+    sub = case_submission(case, submissions, cases)
+    if sub is not None and sub.get("isFamilyCase") == "Yes":
+        tags.add("Family")
+    return tags
+
+
+def feedback_recipients(case: dict, users: list[dict], submissions: list[dict],
+                        cases: list[dict] | None = None) -> list[str]:
+    """v3 Phase-59：进展邮件发给谁 —— 负责范围对上这个案例的在用 Manager / Sourcing admin 账号；
+    一个都没对上时发给在用的 Sourcing admin，保证有人知道要批。谁能批准不变（经理及以上都能批）。"""
+    tags = case_feedback_tags(case, submissions, cases)
+    active = [u for u in users if u.get("role") in ("npi_manager", "admin") and not u.get("disabled")]
+    matched = [u for u in active if "All" in (scope := set(u.get("feedbackScope") or [])) or scope & tags]
+    chosen = matched or [u for u in active if u.get("role") == "admin"]
+    return sorted({u["email"] for u in chosen})
 
 
 def iter_attachments(cases: list[dict], submissions: list[dict]):

@@ -433,6 +433,13 @@ class UserUpdateIn(In):
     role: Literal["user", "npi_manager", "admin"] | None = None
     disabled: Annotated[bool, Field(strict=True)] | None = None
     name: Annotated[Text, Field(min_length=1, max_length=80)] | None = None
+    # v3 Phase-59：这个账号收哪些案例的待办进展邮件（只对 Manager / Sourcing admin 起作用）；存成固定顺序、去重
+    feedbackScope: Annotated[list[Literal[logic.FEEDBACK_SCOPES]], Field(max_length=len(logic.FEEDBACK_SCOPES))] | None = None
+
+    @field_validator("feedbackScope")
+    @classmethod
+    def _scope_order(cls, scope: list[str] | None) -> list[str] | None:
+        return None if scope is None else [s for s in logic.FEEDBACK_SCOPES if s in scope]
 
     @model_validator(mode="after")
     def _no_explicit_nulls(self) -> "UserUpdateIn":

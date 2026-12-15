@@ -106,5 +106,6 @@ def public_user(doc: dict) -> dict:
         "roleLabel": ROLE_LABELS.get(doc.get("role", "user"), "User"),
         "disabled": bool(doc.get("disabled")), "mustChangePassword": bool(doc.get("mustChangePassword")),
         "hasPassword": bool(doc.get("passwordHash")),
+        "feedbackScope": list(doc.get("feedbackScope") or []),  # v3 Phase-59：收哪些案例的待办进展邮件
         "createdAt": doc.get("createdAt", ""), "lastLoginAt": doc.get("lastLoginAt", ""),
     }

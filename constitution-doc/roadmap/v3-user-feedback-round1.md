@@ -577,6 +577,7 @@ Description: 领导 2026-12-14（Teams 截图）："我们有case注册了，但
 审查修复（2026-12-14）：① 改完的登记仍须合格——此前走编辑页较宽的商务门槛，buyer 能把四个价格、Tooling Payment 清空，把 bundle 金额改成 0 存下；改为 `logic.registration_edit_problems`（代替 `commercial_state_problems`，经 `_edit_candidate(registration=True)`）：金额按录入原币须大于 0，价格、Tooling Payment、BPG / FRA 答案与 CQA 理由同提交页 `commercial_problems`（每条只报一次）。② 行上清空的项目 / 类型 / 供应商会被补成案例汇总值（"A, B"）存下——按请求原样跑 `bundle_rows_error`。③ Cluster 能存任意文字——只认清单里的或案例原值。④ 经理在 Edit Case 里存过超过 80 字的 Presenter 时提交人什么都存不了——Presenter 上限同编辑页。⑤ 编辑页数字框（Edit Case 同样受影响，原有问题）写成 "120,000" / "1,600,000" 时 `Number()` 得 NaN，发出去变成 null / 0，原值被悄悄清掉——改为原样留在框里，保存前列出（`wholeOrText`、`editNumberProblems`），两个保存按钮都查。⑥ Cluster 提示里的 Commodity 名转义。已知限制（同其他同时编辑）：buyer 打开编辑页后经理改了登记字段，buyer 再保存会用旧值覆盖（决议、讨论、待办不受影响，保存时以库里为准）。pytest 新增 3 项（共 695）、前端回归新增 1 条（共 76，User 与 Manager 两个编辑页都查）、滚动回归 17、ruff。
 
 Spec: non-spec
+
 ## Phase-58: Buyer 可更新演示文件（Pending 案例）
 
 Status: `awaiting-acceptance`
@@ -589,3 +590,16 @@ Description: 用户 2026-12-15 在 Phase-57 之后问"如果想 update 已经上
 
 Spec: non-spec
 
+## Phase-59: Follow-up 进展邮件按地区 / Family case 定向发送
+
+Status: `awaiting-acceptance`
+
+Description: 领导 2026-12-15（Teams 截图）："我们follow up actions 能不能不带上所有的manager；不然他们每天都会收到很多邮件，没有针对性的邮件太多会导致他们以后这个邮箱就直接忽略了；如果可以比如说filter NA的CASE, NA相关的才抄送William Shorter，AP相关的才抄送 Eric Wu, family case 才抄送 Phil Chen"。现状：服务器自动提醒 ON、Always CC 为空（用户 2026-12-15 截图），所以"发给所有 manager"的是 buyer 提交待办进展后的 "Follow-up feedback to approve" 邮件（代码写死发给全部 Manager + Sourcing admin）。问题清单已交用户找领导确认；用户同日定"先按照给的信息做"。默认：只改进展邮件（提醒不动）；按案例 Region（含多地区）与登记单 Family Case = Yes 匹配；在 Accounts 页给 Manager / admin 账号勾负责范围（AP / EU / NA / CLS / Family case / All cases），不另存邮箱；没人匹配时发给 Sourcing admin；谁能批准不变。
+
+实现（2026-12-15）：负责范围记在账号上（`feedbackScope`，可选 AP / EU / NA / CLS / Family / All，`logic.FEEDBACK_SCOPES`），不另存一份邮箱名单——提醒设置（含 Always CC）会下发给所有页面，邮箱不放那里；账号列表只有 Sourcing admin 能看（`GET /api/users`）。`PUT /api/users/{email}` 收 `feedbackScope`（`UserUpdateIn`，按固定顺序去重，未知值 422）。`logic.case_submission` 从 `is_case_submitter` 提出来（拆分案例沿用原登记单）；`logic.case_feedback_tags` 取案例 Region 里的每个地区，登记单 Family Case = Yes 再加 Family；`logic.feedback_recipients`：在用的 Manager / Sourcing admin 里勾了 All 或范围对上的都发，一个都没有时发给在用的 Sourcing admin。`main.post_feedback` 改用它（原来是全部经理 + 管理员）。提醒（自动 / 手动）、批准权限、批准结果邮件都不变。页面：Accounts 表加 "Follow-up feedback emails" 列（只对 Manager / Sourcing admin 显示；下拉勾选，勾一项存一次，重画后保持展开），ⓘ 说明规则；manager-quick-start 同步。上线后部署说明：所有账号默认没勾，进展邮件先全部发给 Sourcing admin，需要 admin 在 Accounts 页给 William（NA）、Eric（AP）、Phil（Family）勾上。
+
+验证（2026-12-15）：pytest 701（新增 tests/test_phase59.py 3 项：按 Region / 多地区 / Family / All 匹配、停用账号与普通用户不算、没人对上发 admin；拆分案例沿用原登记单的 Family；admin 设范围（去重排序、未知值 422、经理不能改）后 NA 案例的进展邮件只发给 William，admin 照样能批。test_feedback 原"通知全部经理"改为：没人勾 EU 时只发 admin，经理勾了 EU 后只发经理）、前端回归 77（Accounts 那条加：经理行显示 None，勾 NA、再勾 Family 各存一次、下拉保持展开、摘要 "NA, Family"）、滚动回归 17、ruff；临时实例 8063 实物：Accounts 页给 Eric 勾 AP，截图 `.playwright-mcp/phase59-accounts.png`。
+
+待领导确认（用户会上问，答案可能改设计）：是否只指进展邮件、提醒要不要也按范围抄送；"NA 相关"是否按案例 Region；EU / CLS 由谁负责；没人对上时发 admin 是否合适；负责人自己要不要收全部。
+
+Spec: non-spec

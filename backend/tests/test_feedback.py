@@ -1,7 +1,7 @@
 """v3 Phase-14：待办反馈与关闭审批（反馈 PPT 第 4、11 页）。
 
 任何登录用户对开放待办提交反馈（文字 + 附件，另允许 .msg / .eml）；NPI 经理及以上 approve（待办 Closed，
-最后一条开放待办须有最终文件链接）或 reject（必须写进一步要求）；提交通知全部 NPI 经理 / 管理员，结果邮件给待办收件人抄送反馈人。
+最后一条开放待办须有最终文件链接）或 reject（必须写进一步要求）；提交通知负责这个案例的经理 / 管理员（v3 Phase-59 起按 Accounts 页勾的范围），结果邮件给待办收件人抄送反馈人。
 """
 
 import pytest
@@ -98,7 +98,7 @@ def test_feedback_needs_login_text_and_an_open_task(api_client, admin, sent):
     fb = r.json()["feedback"]
     assert fb["status"] == "pending" and fb["by"] == "Test User" and fb["byEmail"] == "test.user@zf.com"
     assert fb["text"] == "BP 50K negotiated, committed for 2026" and fb["files"] == [] and fb["decision"] is None
-    # 通知全部 NPI 经理 / 管理员（这里只有 bootstrap 管理员），信里有案例链接与反馈原文
+    # 没人勾负责范围时通知 Sourcing admin（这里只有 bootstrap 管理员），信里有案例链接与反馈原文
     assert fb["notify"]["to"] == "admin@zf.com" and fb["notify"]["result"] == "sent"
     assert sent[-1]["to"] == "admin@zf.com" and "BP 50K negotiated" in sent[-1]["body"]
     assert "/#case/SWAT-20999" in sent[-1]["body"] and "SWAT-20999" in sent[-1]["subject"]
@@ -107,12 +107,16 @@ def test_feedback_needs_login_text_and_an_open_task(api_client, admin, sent):
     assert task["status"] == "Open" and [f["id"] for f in task["feedback"]] == [fb["id"]]
 
 
-def test_no_feedback_on_closed_task_and_notice_lists_every_approver(api_client, admin, manager, sent):
+def test_no_feedback_on_closed_task_and_notice_goes_to_the_responsible_managers(api_client, admin, manager, sent):
     _decided_case(api_client, admin, [TASK, {**TASK2, "status": "Closed"}])
     r = _post(api_client, "FU-FB2")
     assert r.status_code == 422 and "already Closed" in r.json()["detail"]
+    # v3 Phase-59：不再发给全部经理 —— 没人勾 EU 时只发给 Sourcing admin；经理勾了 EU 就只发给他
     fb = _post(api_client, "FU-FB1").json()["feedback"]
-    assert fb["notify"]["to"] == "admin@zf.com, npi@zf.com"
+    assert fb["notify"]["to"] == "admin@zf.com"
+    assert api_client.put("/api/users/npi@zf.com", json={"feedbackScope": ["EU"]}, headers=admin).status_code == 200
+    fb = _post(api_client, "FU-FB1").json()["feedback"]
+    assert fb["notify"]["to"] == "npi@zf.com"
 
 
 def test_feedback_without_any_approver_account_is_skipped_not_failed(api_client, admin, sent, monkeypatch):

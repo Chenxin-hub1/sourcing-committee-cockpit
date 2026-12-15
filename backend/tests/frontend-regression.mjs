@@ -1120,6 +1120,19 @@ try{
     await page.waitForFunction(()=>document.querySelector('[data-user-disable="test.user@zf.com"]')?.textContent==='Enable');
     assert.deepEqual(calls[3],{p:'/api/users/test.user@zf.com', body:{disabled:true}});
     assert.ok((await page.locator('#app').innerText()).includes('Disabled'));
+    // v3 Phase-59：经理的进展邮件负责范围 —— 勾一项存一次，下拉保持打开可连着勾；普通用户没有这一项
+    const scope = page.locator('[data-scope-for="test.user@zf.com"]');
+    assert.equal(await scope.locator('summary').innerText(), 'None');
+    await scope.locator('summary').click();
+    await scope.locator('input[value="NA"]').check();
+    await page.waitForFunction(()=>(state.accounts.find(u=>u.email==='test.user@zf.com')?.feedbackScope||[]).includes('NA'));
+    assert.deepEqual(calls[4],{p:'/api/users/test.user@zf.com', body:{feedbackScope:['NA']}});
+    assert.equal(await page.locator('[data-scope-for="test.user@zf.com"]').getAttribute('open'), '');
+    await page.locator('[data-scope-for="test.user@zf.com"] input[value="Family"]').check();
+    await page.waitForFunction(()=>(state.accounts.find(u=>u.email==='test.user@zf.com')?.feedbackScope||[]).length===2);
+    assert.deepEqual(calls[5],{p:'/api/users/test.user@zf.com', body:{feedbackScope:['NA','Family']}});
+    assert.equal(await page.locator('[data-scope-for="test.user@zf.com"] summary').innerText(), 'NA, Family');
+    assert.equal(await page.locator('[data-scope-for="admin@zf.com"] summary').innerText(), 'None');
     // 非管理员没有密码，也就没有 Reset password 按钮；提升为管理员时拿到临时密码
     assert.equal(await page.locator('[data-user-reset="test.user@zf.com"]').count(),0);
     await page.locator('[data-user-role="test.user@zf.com"]').selectOption('admin');

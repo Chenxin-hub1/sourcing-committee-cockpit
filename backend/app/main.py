@@ -1216,7 +1216,7 @@ async def _record_feedback_notice(task_id: str, fb_id: str, key: str, notice: di
 
 @app.post("/api/tasks/{task_id}/feedback")
 async def post_feedback(task_id: str, b: FeedbackIn, user: LoggedIn) -> dict:
-    """任何登录用户对开放待办汇报进展；先落库，再在锁外通知全部 NPI 经理与管理员。"""
+    """任何登录用户对开放待办汇报进展；先落库，再在锁外通知负责这个案例的经理 / 管理员（v3 Phase-59，见 logic.feedback_recipients）。"""
     text = b.text.strip()
     if not text:
         raise HTTPException(422, "Describe what was done before submitting the feedback.")
@@ -1231,8 +1231,8 @@ async def post_feedback(task_id: str, b: FeedbackIn, user: LoggedIn) -> dict:
         task.setdefault("feedback", []).append(fb)
         await service.upsert_case(session, case)
         await session.commit()
-        approvers = sorted(u["email"] for u in await service.list_users(session)
-                           if u.get("role") in ("npi_manager", "admin") and not u.get("disabled"))
+        # v3 Phase-59：只发给负责范围对上这个案例的经理 / 管理员（Accounts 页勾选），没人对上时发给 Sourcing admin
+        approvers = logic.feedback_recipients(case, await service.list_users(session), state["submissions"], state["cases"])
         subject, body = feedback.feedback_email(case, task, fb, base_url=get_settings().public_url)
     to = ", ".join(approvers)
     result = await delivery.send_email(to, subject, body) if to else "skipped: no Manager or admin account"
